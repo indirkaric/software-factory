@@ -5,7 +5,8 @@ description: Use when touching authentication filters, SecurityConfiguration, IS
 
 Implemented in `security/`, `service/security/`, `config/WebClientConfig` and `client/BaseClient`.
 Extend those classes; don't re-implement them. Other services' addresses and caller policies:
-`platform.md` next to this file. Never read a sibling repo.
+`platform.md` next to this file. A sibling's contract is read only from `origin/main`
+(`git -C ../<service> show origin/main:<path>`; see `platform.md`), never its working tree.
 
 ## Inbound
 

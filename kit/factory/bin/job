@@ -519,12 +519,13 @@ def other_services(spec):
 
 
 def spec_requires(spec):
-    """spec.md `REQUIRES: <service> <commit> [(note)]` lines → [{service, commit, note}]: what the
-    local check needs from a service that runs in the development stack (verify preflight checks it)."""
+    """spec.md `REQUIRES: <service> <commit> [GET <path>] [(note)]` lines → [{service, commit, probe,
+    note}]: what the local check needs from a service that runs in the development stack (verify
+    preflight checks the commit and calls the GET as this service)."""
     out = []
-    for m in re.finditer(r"^\W*REQUIRES:\s*`?([a-z0-9][a-z0-9-]*)`?\s+`?([0-9a-f]{7,40})`?\s*(.*)$",
-                         spec.read_text(), re.M):
-        svc, sha, note = m.group(1), m.group(2), m.group(3).strip(" ()`")
+    for m in re.finditer(r"^\W*REQUIRES:\s*`?([a-z0-9][a-z0-9-]*)`?\s+`?([0-9a-f]{7,40})`?"
+                         r"(?:\s+`?GET\s+`?(/[^\s`]*)`?)?\s*(.*)$", spec.read_text(), re.M):
+        svc, sha, probe, note = m.group(1), m.group(2), m.group(3), m.group(4).strip(" ()`")
         repo = REPO.parent / svc
         require((repo / ".git").exists(), f"spec.md REQUIRES {svc}, but there is no clone at {repo}")
         known = run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo, check=False).returncode == 0
@@ -533,7 +534,7 @@ def spec_requires(spec):
             known = run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo, check=False).returncode == 0
         require(known, f"spec.md REQUIRES {svc} {sha}: no such commit in {repo} (fetched); resume the "
                        "spec writer with this line")
-        out.append({"service": svc, "commit": sha, "note": note or None})
+        out.append({"service": svc, "commit": sha, "probe": probe, "note": note or None})
     return out
 
 

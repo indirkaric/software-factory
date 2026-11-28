@@ -60,6 +60,14 @@ method, grep `client/`: re-exposing an endpoint that is already proxied is the m
 change. Composing several downstreams is an operation service calling several clients, with the
 partial-failure behaviour explicit (`proxy-bff-conventions`).
 
+## Contract
+
+What other services rely on; they read it from `origin/main`. Update it in the same change when an
+endpoint, a response, an error code or an accepted caller changes.
+- Endpoints others call: none yet (the `{{Domain}}` endpoints above, for the UI).
+- Accepted callers: `UI.{{ServiceName}}` (`Constants.TRUSTED_CLIENTS`, full authorities).
+- Test users: the realm's `admin`, `manager`, `user`, `basic`; no seed data.
+
 ## Non-negotiable
 
 - **`Check`** (`Check.isNotNull`/`isNotEmpty`) first in every constructor (per dependency) and
@@ -95,8 +103,11 @@ partial-failure behaviour explicit (`proxy-bff-conventions`).
 - **Language**: everything said to the user is Bosnian; code, Javadoc, comments, commits English.
 - **Subagents** don't inherit this file: every agent prompt starts by reading it plus the skill
   files it needs (`Read .claude/skills/<name>/SKILL.md` — subagents can't invoke skills).
-- **Other services** are known only from `.claude/skills/inter-service-propagation/platform.md`.
-  Never read a sibling repo; if the registry lacks something, ask.
+- **Other services** are known from `.claude/skills/inter-service-propagation/platform.md` and
+  their contract, read only from `origin/main`: `git -C ../<service> show origin/main:<path>` and
+  `git log origin/main` (fetch first), limited to its CLAUDE.md `## Contract`, controllers, response
+  models, `Constants` (trusted callers, client authorities) and seed users. Never its working tree,
+  never an edit; if neither has it, ask.
 - **Git/infra**: no commit, push, `docker` or stack changes unless the user asks (the software
   factory's `/software-factory run` is that ask, for its own job branch).
 - **Local run**: the `development` repo (next to this one) provides Postgres, Keycloak (realm

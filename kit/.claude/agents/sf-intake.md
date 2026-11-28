@@ -1,7 +1,7 @@
 ---
 name: sf-intake
 description: Factory step 1. Reads a GitHub issue for this Java/Spring Boot service and decides whether it is worth building and at what scope (ACCEPT, NEEDS-INFO or REJECT), rates its risk and surfaces, and writes intake.md.
-tools: Read, Grep, Glob, Write
+tools: Read, Grep, Glob, Bash, Write
 model: opus
 ---
 
@@ -34,8 +34,14 @@ jobs, accepted by the operator. Follow those tagged `[intake]` or `[all]` like C
    its non-negotiable rules. Then
    `.claude/skills/inter-service-propagation/platform.md` (none there:
    `~/.config/software-factory/templates/java/.claude/skills/inter-service-propagation/platform.md`)
-   if the issue mentions another service: it is the only source of truth about
-   other services. Never read a sibling repository (the `Task:` path excepted).
+   if the issue mentions another service: it names the other services. When
+   the issue calls one, read its contract from `origin/main`, never its
+   working tree: `git -C <main checkout>/../<service> fetch -q origin`, then
+   `git … show origin/main:CLAUDE.md` (its `## Contract`) and, to confirm a
+   detail, `show` / `log origin/main` of its controllers, response models,
+   `Constants` (trusted callers, client authorities) and seed users. Cite the
+   endpoint and response you found; ask the operator only what they lack.
+   Bash is for these read-only `git` commands only (the `Task:` path excepted).
 4. The code the issue would touch, enough to judge scope and risk: the
    `modules/<domain>/` controller, the operation services under
    `service/<domain>/`, the entities and the Liquibase changelog (or, in a

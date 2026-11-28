@@ -15,7 +15,8 @@ Usage:
   verify ps                               what the factory runs right now, on which ports
   verify preflight [<job>]                can a local check run now (dev repo, docker, free infra
                                           ports; with a job: every service its task's specs REQUIRE
-                                          runs an image with that commit)? PREFLIGHT: OK, or
+                                          runs an image with that commit, not older than its
+                                          origin/<base>, and accepts the caller)? PREFLIGHT: OK, or
                                           PREFLIGHT: BLOCKED <first reason>, `- ` reasons and
                                           `NEEDS:` lines (exit 3)
 
@@ -24,9 +25,11 @@ a job without one is a task of one. `up` refuses until every job of the task is 
 Each app's `client.<name>.base-uri` that names another app of the run is pointed at that
 app's port; any other client at the service's published port and prefix from the development
 repo's platform.md (`UP: BLOCKED`, exit 3, when platform.md lacks it). A job whose spec has
-`REQUIRES: <service> <commit>` lines (job.json `requires`) needs that service's container to
-run an image labeled org.opencontainers.image.revision with the commit (`dev-rebuild <service>`
-in the development repo); else `up` stops with PREFLIGHT: BLOCKED (exit 3). The report is
+`REQUIRES: <service> <commit> [GET <path>]` lines (job.json `requires`) needs that service's
+container to run an image labeled org.opencontainers.image.revision with the commit and not
+older than the service's origin/<base>, and, with a GET, the service to answer it as this
+service's service-communication-id with anything but 401/403 (`dev-rebuild <service>` in the
+development repo, or a trusted-caller change there); else `up` stops with PREFLIGHT: BLOCKED (exit 3). The report is
 <root job>/round-<N>/verify-attempt-<k>.md; `gc` also reports service containers that run an
 image older than their base branch (STALE lines; it never touches them). Services next to this repo whose application.yaml calls a changed service
 (`client: <service>:`) also run, from origin/<their base branch>, so the check sees
@@ -230,7 +233,9 @@ def has_commit(repo, sha):
 
 def requires_problems(members):
     """What the task's specs require of services that run in docker (job.json `requires`, from
-    spec.md `REQUIRES:` lines) and the running containers don't have: [(needs, reason)]."""
+    spec.md `REQUIRES:` lines) and the running containers don't have: [(needs, reason)]. Per
+    service: it runs, its image has the commit and isn't older than origin/<base>, and the GET
+    the spec names answers this caller's service-communication-id with something else than 401/403."""
     changed = {m["service"] for m in members}
     out = []
     for m in members:
@@ -239,19 +244,80 @@ def requires_problems(members):
             if svc in changed:  # it runs from its job branch in this check
                 continue
             need = f"{svc} >= {sha[:7]}" + (f" ({req['note']})" if req.get("note") else "")
-            repo = REPO.parent / svc
-            running, rev = container_revision(svc)
-            if not running:
-                out.append((need, f"{svc} isn't running in the development stack → dev-rebuild {svc}"))
-            elif not rev:
-                out.append((need, f"{svc}'s image has no {REVISION} label (built without dev-rebuild), "
-                                  f"can't tell if it has {sha[:7]} → dev-rebuild {svc}"))
-            elif not (repo / ".git").exists() or not has_commit(repo, sha) or not has_commit(repo, rev):
-                out.append((need, f"can't compare {svc} {rev[:7]} with {sha[:7]}: no clone at {repo} "
-                                  "or the commits are unknown there"))
-            elif subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, rev]).returncode:
-                out.append((need, f"{svc} runs {rev[:7]}, needs {sha[:7]} → dev-rebuild {svc}"))
+            reason = callee_problem(m, svc, sha, req.get("probe"))
+            if reason:
+                out.append((need, reason))
     return out
+
+
+def is_ancestor(repo, old, new):
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", old, new],
+                          capture_output=True).returncode == 0
+
+
+def callee_problem(member, svc, sha, probe):
+    """Why the development stack's `svc` can't serve this member's local check, or None."""
+    repo = REPO.parent / svc
+    running, rev = container_revision(svc)
+    if not running:
+        return f"{svc} isn't running in the development stack → dev-rebuild {svc}"
+    if not rev:
+        return (f"{svc}'s image has no {REVISION} label (built without dev-rebuild), "
+                f"can't tell if it has {sha[:7]} → dev-rebuild {svc}")
+    if not (repo / ".git").exists() or not has_commit(repo, sha) or not has_commit(repo, rev):
+        return (f"can't compare {svc} {rev[:7]} with {sha[:7]}: no clone at {repo} "
+                "or the commits are unknown there")
+    if not is_ancestor(repo, sha, rev):
+        return f"{svc} runs {rev[:7]}, needs {sha[:7]} → dev-rebuild {svc}"
+    ref = base_ref(repo)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", ref], capture_output=True, text=True).stdout.strip()
+    if head and not is_ancestor(repo, head, rev):
+        return f"{svc} runs {rev[:7]}, older than {ref} {head[:7]} → dev-rebuild {svc}"
+    return probe_problem(member, svc, probe) if probe else None
+
+
+def caller_id(worktree, caller, callee):
+    """The service-communication-id the caller sends to `callee`: a "<Caller>.<Callee>" literal in
+    its code (BaseClient wrappers take it from Constants), else <Caller>.<Callee> title-cased."""
+    want = norm(callee).replace("_", "")
+    src = Path(worktree) / "src/main/java"
+    for f in sorted(src.rglob("*.java")) if src.exists() else []:
+        for a, b in re.findall(r'"([A-Z][A-Za-z0-9]*)\.([A-Z][A-Za-z0-9]*)"', f.read_text(errors="ignore")):
+            if b.lower() == want and a.lower() != want:
+                return f"{a}.{b}"
+    title = lambda n: "".join(w.capitalize() for w in re.split(r"[^A-Za-z0-9]+", n) if w)
+    return f"{title(caller)}.{title(callee)}"
+
+
+def http_status(url, headers):
+    """HTTP status of a GET, or the connection error as a string."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (urllib.error.URLError, OSError) as e:
+        return str(getattr(e, "reason", e))
+
+
+def probe_problem(member, svc, path):
+    """Call `GET path` on svc's published port as the member's service: 401/403 means svc
+    doesn't accept this caller; 2xx, 404, 4xx are fine ({…} placeholders become sf-probe)."""
+    row = platform().get(svc)
+    if not row:
+        return f"{svc} has no row in {dev_dir() / 'platform.md'}, can't call it → add it (dev repo)"
+    port, prefix = row
+    if prefix not in ("", "/") and not path.startswith(prefix.rstrip("/") + "/"):
+        path = prefix.rstrip("/") + path
+    cid = caller_id(member["worktree"], member["service"], svc)
+    url = f"http://localhost:{port}" + re.sub(r"\{[^}/]*\}", "sf-probe", path)
+    status = http_status(url, {"service-communication-id": cid})
+    if isinstance(status, str):
+        return f"{svc} doesn't answer GET {path} on localhost:{port} ({status}) → dev-rebuild {svc}"
+    if status in (401, 403):
+        return (f"{svc} answers {status} to GET {path} as {cid}: it doesn't accept {member['service']} "
+                f"→ {svc} must trust {cid} (Constants, an issue in {svc}), then dev-rebuild {svc}")
+    return None
 
 
 def stale_containers():

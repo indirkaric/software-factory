@@ -1,0 +1,140 @@
+"""verify preflight <job>: a REQUIRES service whose container is older than origin/<base>, or
+that rejects the caller's service-communication-id, blocks the local check.
+
+Run: python3 -m unittest discover -s tests
+"""
+
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+VERIFY = Path(__file__).resolve().parents[1] / "kit/factory/bin/verify"
+
+
+def load_verify(name="verify"):
+    loader = importlib.machinery.SourceFileLoader(f"sf_{name}", str(VERIFY.parent / name))
+    spec = importlib.util.spec_from_loader(f"sf_{name}", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+class Callee(BaseHTTPRequestHandler):
+    """Identity: trusts only TRUSTED; 404 for everything else it accepts."""
+    TRUSTED = "Profile.Identity"
+    seen = []
+
+    def do_GET(self):
+        cid = self.headers.get("service-communication-id")
+        Callee.seen.append((self.path, cid))
+        self.send_response(404 if cid == self.TRUSTED else 403)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class PreflightTest(unittest.TestCase):
+
+    def setUp(self):
+        self.v = load_verify()
+        self.tmp = Path(tempfile.mkdtemp())
+        # The callee clone: origin/main is two commits, c1 then c2.
+        self.callee = self.tmp / "identity"
+        self.callee.mkdir()
+        git(self.callee, "init", "-q", "-b", "main")
+        git(self.callee, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c1")
+        self.c1 = git(self.callee, "rev-parse", "HEAD")
+        git(self.callee, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c2")
+        self.c2 = git(self.callee, "rev-parse", "HEAD")
+        git(self.callee, "update-ref", "refs/remotes/origin/main", self.c2)
+        # The caller: its job's worktree holds the client id constant.
+        self.caller = self.tmp / "profile"
+        consts = self.caller / "wt/src/main/java/com/x/profile/constants"
+        consts.mkdir(parents=True)
+        (consts / "Constants.java").write_text(
+            'class Constants { static final String UI_CLIENT = "UI.Profile";\n'
+            '  static final String IDENTITY_CLIENT = "Profile.Identity"; }\n')
+        jobjson = self.caller / "job.json"
+        jobjson.write_text(json.dumps({"requires": [
+            {"service": "identity", "commit": self.c1, "probe": "/v1/users/{id}", "note": None}]}))
+        self.members = [{"service": "profile", "jobjson": str(jobjson), "worktree": self.caller / "wt"}]
+        self.server = HTTPServer(("127.0.0.1", 0), Callee)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        Callee.seen = []
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def preflight(self, container_rev):
+        patches = [
+            mock.patch.object(self.v, "REPO", self.caller),
+            mock.patch.object(self.v, "infra_problems", return_value=[]),
+            mock.patch.object(self.v, "task", return_value=(None, "t", self.members)),
+            mock.patch.object(self.v, "container_revision", return_value=(True, container_rev)),
+            mock.patch.object(self.v, "base_ref", return_value="origin/main"),
+            mock.patch.object(self.v, "platform",
+                              return_value={"identity": (self.server.server_port, "/identity")}),
+        ]
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            stack.enter_context(contextlib.redirect_stdout(out))
+            try:
+                self.v.preflight("007-x")
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    def test_container_older_than_origin_main_blocks_with_rebuild(self):
+        code, out = self.preflight(self.c1)
+        self.assertEqual(3, code)
+        self.assertIn("PREFLIGHT: BLOCKED identity runs", out)
+        self.assertIn("older than origin/main", out)
+        self.assertIn("→ dev-rebuild identity", out)
+        self.assertEqual([], Callee.seen, "a stale container is not probed")
+
+    def test_callee_rejecting_the_caller_blocks(self):
+        Callee.TRUSTED = "UI.Identity"
+        try:
+            code, out = self.preflight(self.c2)
+        finally:
+            Callee.TRUSTED = "Profile.Identity"
+        self.assertEqual(3, code)
+        self.assertIn("identity answers 403 to GET /identity/v1/users/{id} as Profile.Identity", out)
+        self.assertIn("then dev-rebuild identity", out)
+        self.assertEqual([("/identity/v1/users/sf-probe", "Profile.Identity")], Callee.seen)
+
+    def test_fresh_container_accepting_the_caller_is_ok(self):
+        code, out = self.preflight(self.c2)
+        self.assertEqual(0, code)
+        self.assertEqual("PREFLIGHT: OK\n", out)
+
+    def test_requires_line_parses_the_probe(self):
+        job = load_verify("job")
+        spec = self.tmp / "spec.md"
+        spec.write_text(f"REQUIRES: identity {self.c1[:9]} GET `/identity/v1/users/{{id}}` (PR #4)\n"
+                        f"- REQUIRES: `identity` {self.c2}\n")
+        with mock.patch.object(job, "REPO", self.caller):
+            reqs = job.spec_requires(spec)
+        self.assertEqual([
+            {"service": "identity", "commit": self.c1[:9], "probe": "/identity/v1/users/{id}", "note": "PR #4"},
+            {"service": "identity", "commit": self.c2, "probe": None, "note": None}], reqs)
+
+if __name__ == "__main__":
+    unittest.main()

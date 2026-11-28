@@ -50,10 +50,11 @@ jobs, accepted by the operator. Follow those tagged `[spec-writer]` or `[all]` l
    one, it is the binding minimum scope and wins over intake's Scope where
    they differ: build exactly what it says this service provides. The root
    job has no block: its contract is its own `## Other services`.
-7. When the scope may need another service to change: that service's
-   repository, read-only. All projects sit side by side, so it is at
-   `<main checkout>/../<service>`. Read its `CLAUDE.md`, and its controllers,
-   `Constants` and `permissions.txt` as needed.
+7. A service the scope calls or may change: its contract, from `origin/main` only:
+   `git -C <main checkout>/../<service> fetch -q origin`, `… show origin/main:CLAUDE.md` (its
+   `## Contract`) and `show` / `log origin/main` of its controllers, response
+   models, `Constants`, `permissions.txt`, seed users. Never its working tree.
+   Cite the endpoint, response and error codes you found in the spec.
 8. With a `Reference: <path>` line: that local project, read-only. The user
    named it as an example for this work (say, an older service that already
    does something similar). Find the parts this scope touches (similar
@@ -133,13 +134,14 @@ body, the expected status and the response fields that must come back (with
 values where known). Every acceptance criterion visible over HTTP has a step;
 add one error case per new rule and a 403 for each new permission. The
 database starts empty, so create what a step needs first. When a step relies
-on another service the task doesn't change (it runs in the development stack
-from its own image), and on a commit of it that may be recent (a merged PR),
-put one line per such service first in this section:
-`REQUIRES: <service> <commit sha> (PR #<n>)`, the commit from `git -C
-<main checkout>/../<service> log origin/<base>`. The factory checks the
-running container has it before any local check, so never only mention such
-a dependency under Assumptions. `none` only for
+on another service the task doesn't change (it runs from its own image), put
+first, per such service: `REQUIRES: <service> <sha> GET <path> (PR #<n>)`: the
+commit the step needs (`git -C <main checkout>/../<service> log origin/main`)
+and a GET this service calls there (prefix included, `{id}` kept). Before any
+local check the factory checks the container has the commit and isn't older
+than origin/main, and calls the GET with this service's
+`service-communication-id` (401/403 blocks), so never only mention such a
+dependency under Assumptions. `none` only for
 changes not visible over HTTP (the service is still booted, which proves
 wiring and migrations).
 

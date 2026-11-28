@@ -9,7 +9,9 @@ Pipeline, state machine, gate and routing come from zazencodes' software-factory
   thing that talks to GitHub; it refuses illegal moves. Agents write one file each and reply
   with one line, so the orchestrator's context lasts a whole run (token economy).
 - **One reference.** `templates/java` is the only example agents copy infrastructure from;
-  other services are never read as examples.
+  other services are never read as examples. A sibling is read only for its contract, from
+  `origin/main` (`git show`: its CLAUDE.md `## Contract`, controllers, response models,
+  `Constants`, seed users), never from its working tree, never edited.
 - **Nothing per service to install or commit.** The skill and agents live in `~/.claude`; the
   runtime (`factory/`) is attached on first use and hidden through `.git/info/exclude`.
 - **Every feature runs before it merges.** Unit tests (gate), reviews, then the branch is
@@ -48,9 +50,11 @@ stops the apps and drops the databases. FAIL (a proven defect in a changed servi
 `FAULT`) goes back to the builder. An environment problem is `VERIFY: SKIP` + `FAULT: environment`
 + `NEEDS:` lines: the job stays in verify on the same commit and round, `job reverify` checks it
 again once fixed, and the third SKIP escalates, because nothing merges unchecked. A spec's
-`REQUIRES: <service> <commit>` lines (job.json `requires`) make `verify preflight <job>` compare
-that service's container label `org.opencontainers.image.revision` (set by `dev-rebuild`) with
-the commit before any verifier runs. Clients of services outside the run point at their
+`REQUIRES: <service> <commit> [GET <path>]` lines (job.json `requires`) make `verify preflight
+<job>` compare that service's container label `org.opencontainers.image.revision` (set by
+`dev-rebuild`) with the commit and with its `origin/<base>`, and call the GET with the caller's
+`service-communication-id` (401/403 = not trusted) before any verifier runs, so a stale or
+rejecting callee is `BLOCKED … → dev-rebuild <service>`, not a spent SKIP. Clients of services outside the run point at their
 published port from `platform.md`. A round on an unchanged commit reuses the earlier round's
 gate and review PASSes (`REUSED FROM round-<N>`).
 

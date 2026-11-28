@@ -75,6 +75,15 @@ Concrete: annotations used, naming, return types, transactions.>
 ## Tests
 <Where they go, naming, frameworks, mocking style, an example test path.>
 
+## Contract
+<What other services rely on; they read this section from origin/main, so it
+must match the controllers. Endpoints other services call (method, full path
+with the context path, the response fields, error codes such as 404 vs 422),
+from the controllers and response models. Accepted callers: each
+`service-communication-id` in `Constants` and the authorities it gets (from
+the client-id filter). Test users: the seed users or test accounts the service
+relies on (none: say so). "none" for a service nobody calls.>
+
 ## Non-negotiable
 <The rules a change must not break, as a short list, taken from the code and
 checkstyle: e.g. "controllers never call repositories", "every schema change
@@ -94,4 +103,7 @@ Every claim must come from something you read; when the code is inconsistent,
 describe the dominant pattern and name the exception. Prefer real class names
 and paths over prose.
 
-Reply with one line: `CLAUDE.md: <N> lines, layers <list>, <K> differences from the skeleton`.
+When a CLAUDE.md exists, check its `## Contract` against the code endpoint by
+endpoint and fix what drifted.
+
+Reply with one line: `CLAUDE.md: <N> lines, layers <list>, <K> contract endpoints, <K> differences from the skeleton`.

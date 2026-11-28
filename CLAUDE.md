@@ -25,6 +25,7 @@ docs and commits in English (the Bosnian docs are README.bs.md and VODIC.md).
 - After changing `templates/java/skeleton`, `mongo/` or `proxy-skeleton`, generate all three (persistence
   on postgres and on mongo, proxy) and run
   `mvn verify` (`templates/java/README.md`). Infrastructure both share (security, `WebClientConfig`,
-  `Check`, exceptions, checkstyle) is changed in both. After changing `kit/factory/bin/*`, `python3 -m py_compile`.
+  `Check`, exceptions, checkstyle) is changed in both. After changing `kit/factory/bin/*`, `python3 -m py_compile` and
+  `python3 -m unittest discover -s tests`.
 - The template `platform.md` stays empty: `new` registers services in the user's development
   repo (`platform.md`), never in this repo, so others can use and `update` the factory.
