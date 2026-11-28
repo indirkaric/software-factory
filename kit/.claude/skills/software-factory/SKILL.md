@@ -75,16 +75,16 @@ Report one line per transition, e.g. `#12 003-invoice-status: gate PASS → revi
 ## Advancing a job
 
 - **intake**: `job refresh <id>` (the issue's latest comments, an up-to-date main checkout), then
-  spawn `sf-intake` with the header. `ACCEPT` → `route <id>`, then `job advance <id> spec`.
-  `NEEDS-INFO` → `job advance <id> needs-info`. `REJECT` → `job advance <id> rejected`.
+  spawn `sf-intake` with the header. `ACCEPT` → `route <id>`, `job advance <id> spec`, tell the user
+  its `## Not built here` items. `NEEDS-INFO` → `job advance <id> needs-info`. `REJECT` → `rejected`.
 - **spec**: spawn `sf-spec-writer`, then `job advance <id> build`. If it refuses because the spec
   needs other services (it prints their lines), **ask the user** in one AskUserQuestion, a question
   per service quoting its line: change `<service>` too, on a new branch? All yes → per service `job
   link <id> <service> <<'EOF' <its line> EOF` (prints `LINKED: <service> job <new> … CLAUDE.md:
   ok|missing`; missing: "Missing CLAUDE.md" for that repo), `<repo>/factory/bin/job claim <new>
   <sid>`, its **intake**; then `job advance <id> build` again. Any no → link none, `job advance <id>
-  needs-human`. Refused with `WAIT: …` (another job changes the same tables) → it waits in spec for
-  now.
+  needs-human`. Refused with `WAIT: …` (another job changes the same tables) → it waits in spec.
+  `PREFLIGHT: BLOCKED` printed → tell the user now (e.g. start docker); the build goes on.
 - **build**: spawn or resume the builder: `<header> Build round <N>.` plus what the round is for
   (the gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or `feedback-<k>.md`). On
   return, by `build.md`'s first line: `STATUS: READY` → `job advance <id> gate` (opens the draft PR
@@ -100,8 +100,8 @@ Report one line per transition, e.g. `#12 003-invoice-status: gate PASS → revi
   (`sf-reviewer-<r>`, its model, `<header> Review round <N>.`). WAIT FOR ALL; `job sync <id>` after
   each; one that replied but shows `pending` → resume it once: `Write round-<N>/review-<r>.md first,
   then reply.` Any CHANGES → `job advance <id> build` (or `needs-human`), resume the builder: `Round
-  <N-1> reviews are in round-<N-1>/. Address every VERDICT: CHANGES, push, update build.md.` All
-  PASS → `job advance <id> verify`.
+  <N-1> reviews are in round-<N-1>/. Address every VERDICT: CHANGES, push, update build.md.` All PASS
+  → `job advance <id> verify`.
 - **verify**: `job task <id>`. `TASK: wait` → the job waits in verify for the task's other jobs.
   `TASK: blocked <service> <stage>` → tell the user; the task's jobs are done for this run. `TASK:
   verify` → `verify preflight <id>`; BLOCKED → no verifier: tell the user why (e.g. `dev-rebuild
@@ -116,8 +116,8 @@ Report one line per transition, e.g. `#12 003-invoice-status: gate PASS → revi
   NOT RUN …` → `job task <id>` again.
 - **approve**: `ESCALATE` → `job advance <id> needs-human`. `APPROVE` → `job task <id>`; for `TASK:
   merge <service> <command>` run that command in the background (it waits for GitHub Actions, up to
-  `ci_wait_minutes`), then `job task` again until `done`. `wait`: other jobs aren't approved yet;
-  `blocked`: as in **verify**.
+  `ci_wait_minutes`), then `job task` until `done`. `build round <N>: … conflicts` → resume the
+  builder: `Build round <N>. Read feedback-<k>.md.` `wait`: others not approved; `blocked`: see **verify**.
 
 Done for this run: `merged`, `rejected`, `needs-info`, `needs-human` (a task job in verify or
 approve only on `TASK: blocked`).

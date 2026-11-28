@@ -79,7 +79,8 @@ the work itself, so approve it when the diff does exactly that and no more):
   beyond adding keys the feature needs;
 - needs a change in another service that isn't in task.md's table (no
   `Task:` line: any other service): a new row or caller policy in
-  `platform.md`, or a downstream endpoint that has to allowlist this service;
+  `platform.md`, or a downstream endpoint that has to allowlist this service
+  (not an item `intake.md`'s `## Not built here` already hands to the operator);
 - removes or changes the meaning of an existing endpoint, field or status code
   that other services may call;
 - rests on a spec Assumption that is really a product or business decision.

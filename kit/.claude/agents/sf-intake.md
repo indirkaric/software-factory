@@ -40,6 +40,8 @@ jobs, accepted by the operator. Follow those tagged `[intake]` or `[all]` like C
    `modules/<domain>/` controller, the operation services under
    `service/<domain>/`, the entities and the Liquibase changelog. Use Read,
    Grep and Glob with paths under the repo root.
+   Before you write that a class, package or file doesn't exist, list its
+   directory (Glob); a claim about missing code must rest on a listing.
 
 CLAUDE.md's "Agent behavior" output blocks (`## TREBA ODLUKA`, `## VERDIKT`)
 are for the interactive agents. In the factory, the format below replaces them.
@@ -114,6 +116,12 @@ Leave classes and implementation to the spec writer.
 
 ## Why
 Two or three sentences on the decision, citing the code you looked at.
+
+## Not built here
+For ACCEPT only: items of the issue no job of this service builds (a follow-up
+issue to open, a change in a service `platform.md` doesn't list, such as a UI),
+one bullet each, or `none`. The operator handles them; the approver doesn't
+escalate on them.
 
 ## Behaviour change
 For ACCEPT only: what existing callers will see differently (a field no

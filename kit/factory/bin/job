@@ -849,7 +849,8 @@ def advance(job, stage, how=None):
     old = job["stage"]
     special = {("feedback", "build"): old in FEEDBACK_FROM,
                ("reject", "rejected"): old not in TERMINAL,
-               ("approve", "merging"): old == "needs-human"}
+               ("approve", "merging"): old == "needs-human",
+               ("conflict", "build"): old == "merging"}
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL)
             or special.get((how, stage), False),
             f"{job['id']}: {old} → {stage} is not a legal transition"
@@ -858,7 +859,11 @@ def advance(job, stage, how=None):
     decision = header(d / "intake.md").get("DECISION") if (d / "intake.md").exists() else None
     intake_body = lambda: "\n".join((d / "intake.md").read_text().split("\n\n", 1)[1:]).strip()
 
-    if how == "feedback":
+    if how == "conflict":
+        job["round_limit"] = max(job["round_limit"], job["round"] + CONFIG["max_rounds"])
+        next_round(job)
+
+    elif how == "feedback":
         if old == "needs-human":
             label("issue", job["issue"], remove=LABELS["needs_human"])
         if old == "verify":
@@ -932,6 +937,11 @@ def advance(job, stage, how=None):
             require(not clash, "WAIT: " + "; ".join(f"{j} is changing {', '.join(t)}" for j, t in clash.items())
                     + f". {job['id']} stays in spec until that job is merged or stops.")
             next_round(job)
+            # Say now, not after review, that the local check couldn't run (docker down, no dev repo).
+            ok, reasons = preflight()
+            if not ok:
+                print(f"job: {job['id']}: PREFLIGHT: BLOCKED, the local check can't run yet; fix it before "
+                      "the job reaches verify:\n" + "\n".join(f"- {r}" for r in reasons), file=sys.stderr)
         else:
             require(missing, "every service the spec needs is part of the task; go to build")
             escalate(job, "The spec needs changes in other services, and the user didn't approve them:\n\n"
@@ -1062,7 +1072,7 @@ def advance(job, stage, how=None):
 
     if stage == "needs-human":
         why = (d / job.get("escalation", "decision.md")).read_text().split("\n", 1)[1].strip()
-        body = f"### Factory: needs a human\n\n{why}"
+        body = f"### Factory: needs a human\n\n{why}{handoff_sync(job, old)}"
         if job["pr"]:
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
@@ -1320,21 +1330,32 @@ def cmd_merge(job):
         return
 
     def fail(why):
-        """A real failure (conflict, gate, red CI, a refused merge) goes to a human. A GitHub
+        """A real failure (gate, red CI, a refused merge) goes to a human. A GitHub
         hiccup never gets here: Transient leaves the job in merging for `job merge` again."""
         escalate(job, why, "merge-failure.md")
         save(advance(sync(job), "needs-human"))
         print(f"{job['id']}: needs-human: {why.splitlines()[0]}")
 
-    git(job, "fetch", "origin", BASE)
-    merged = git(job, "merge", "--no-edit", f"origin/{BASE}", check=False)
-    if merged.returncode != 0:
-        git(job, "merge", "--abort", check=False)
-        return fail(f"The branch conflicts with {BASE}:\n\n```\n{merged.stdout.strip()}\n```")
-    gate = subprocess.run([str(BIN / "gate"), job["id"], "--merge"], capture_output=True, text=True)
-    if gate.returncode != 0:
-        return fail(f"The gate failed after syncing with {BASE}. "
-                    f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}")
+    kind, why = sync_base(job, push=False)
+    if kind == "conflict":
+        d = job_dir(job["id"])
+        if sum("From the factory while merging" in p.read_text() for p in d.glob("feedback-*.md")) >= 2:
+            return fail(why + "\n\nThe builder already resolved conflicts with the base twice.")
+        # A conflict with the base (often a changeset number a parallel job took) is the
+        # builder's to resolve, not the user's: back to build with the factory's own feedback.
+        k = len(list(d.glob("feedback-*.md"))) + 1
+        (d / f"feedback-{k}.md").write_text(
+            f"# Feedback {k}\n\nFrom the factory while merging, round {job['round']}.\n\n"
+            f"Merge origin/{BASE} into the branch and resolve the conflicts below, keeping what both "
+            f"sides want. A Liquibase changeset whose number {BASE} already took gets the next free "
+            "number (rename the file and its changelog entry). Run checks.sh, commit, push.\n\n"
+            f"{why}\n")
+        save(advance(sync(job), "build", how="conflict"))
+        print(f"{job['id']}: build round {job['round']}: the branch conflicts with {BASE}; "
+              f"resume the builder with feedback-{k}.md")
+        return
+    if kind == "gate":
+        return fail(why)
     try:
         git(job, "push", "origin", job["branch"])
         if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
@@ -1370,6 +1391,70 @@ def cmd_merge(job):
     print((pub.stdout or pub.stderr).strip().splitlines()[-1] if (pub.stdout or pub.stderr).strip() else "")
     save(advance(sync(job), "merged"))
     print(f"{job['id']}: merged PR #{job['pr']}")
+
+
+def sync_base(job, push=True):
+    """Merge origin/<base> into the job branch and gate the result. Returns (kind, why): kind
+    None when the branch already contains the base or merged it cleanly and the gate passed
+    (pushed when push), "conflict" (the merge is aborted) or "gate" (the merge is undone)."""
+    git(job, "fetch", "origin", BASE)
+    if git(job, "merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode == 0:
+        return None, None
+    before = git(job, "rev-parse", "HEAD").stdout.strip()
+    merged = git(job, "merge", "--no-edit", f"origin/{BASE}", check=False)
+    if merged.returncode != 0:
+        files = git(job, "diff", "--name-only", "--diff-filter=U", check=False).stdout.strip()
+        git(job, "merge", "--abort", check=False)
+        return "conflict", (f"The branch conflicts with {BASE}"
+                            + (f" in:\n\n```\n{files}\n```" if files else
+                               f":\n\n```\n{merged.stdout.strip()[-1500:]}\n```"))
+    gate = subprocess.run([str(BIN / "gate"), job["id"], "--merge"], capture_output=True, text=True)
+    if gate.returncode != 0:
+        git(job, "reset", "--hard", before, check=False)
+        return "gate", (f"The gate failed after syncing with {BASE}. "
+                        f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}")
+    if push:
+        git(job, "push", "origin", job["branch"])
+    return None, None
+
+
+def handoff_sync(job, old):
+    """Before a job waits for a human, bring its branch up to date with the base, so the human
+    isn't asked to resolve conflicts the factory can see coming. A line for the PR comment."""
+    if (not job.get("pr") or not Path(job["worktree"]).exists() or old in {"verify", "merging"}
+            or git(job, "status", "--porcelain", check=False).stdout.strip()):
+        # verify: `job reverify` checks the same commit again; merging: job merge just synced.
+        return ""
+    try:
+        kind, why = sync_base(job)
+    except Transient:
+        raise
+    except Refused as e:
+        return f"\n\nCouldn't sync the branch with {BASE}: {e}"
+    if kind == "conflict":
+        return (f"\n\n{why}\n\n`job feedback {job['id']}` (e.g. \"merge {BASE} and resolve the "
+                "conflicts\") sends it back to the builder.")
+    if kind == "gate":
+        return f"\n\nThe branch was not synced with {BASE}: {why}"
+    return ""
+
+
+def failed_steps(run_id):
+    """The failed jobs and steps of a GitHub Actions run and the last lines of their log."""
+    out = []
+    res = run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100"],
+              check=False, retry=True)
+    if res.returncode == 0:
+        for j in json.loads(res.stdout).get("jobs", []):
+            if j.get("conclusion") not in ("failure", "timed_out", "cancelled"):
+                continue
+            steps = [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"]
+            out.append(f"  - job `{j['name']}`" + (f", step `{'`, `'.join(steps)}`" if steps else ""))
+    log = run(["gh", "run", "view", str(run_id), "--log-failed"], check=False, retry=True)
+    lines = [re.sub(r"^[^\t]*\t[^\t]*\t\S+Z ?", "", l) for l in log.stdout.rstrip().splitlines()[-40:]]
+    if log.returncode == 0 and lines:
+        out.append("\n  Last log lines:\n\n```\n" + "\n".join(lines) + "\n```")
+    return "\n".join(out)
 
 
 def add_behaviour_change(job):
@@ -1417,7 +1502,8 @@ def wait_for_ci(job):
             failed = [r for r in latest.values()
                       if r["status"] == "completed" and r["conclusion"] not in ("success", "skipped", "neutral")]
             if failed:
-                links = "\n".join(f"- {r['name']}: {r['conclusion']} {r['html_url']}" for r in failed)
+                links = "\n".join(f"- {r['name']}: {r['conclusion']} {r['html_url']}\n{failed_steps(r['id'])}"
+                                  for r in failed)
                 return f"GitHub Actions failed on PR #{job['pr']}:\n\n{links}"
             if all(r["status"] == "completed" for r in latest.values()):
                 return None
