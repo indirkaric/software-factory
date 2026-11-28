@@ -126,7 +126,7 @@ Verdicts:
 - `SKIP` when `up` exits 3, and whenever a dependency or the infrastructure
   doesn't meet a precondition of the specs: a service the task doesn't change
   runs old code (a 404 on an endpoint the spec says it already has, a field
-  it lacks), Keycloak or Postgres unreachable, no token. Never FAIL for that:
+  it lacks), Keycloak, Postgres or MongoDB unreachable, no token. Never FAIL for that:
   `FAIL` is only for a proven defect in a changed service.
 
 `FAULT` goes in for FAIL and SKIP. FAIL: the changed services whose code must

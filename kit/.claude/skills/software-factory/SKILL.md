@@ -1,7 +1,7 @@
 ---
 name: software-factory
 description: Run the Java backend software factory on the GitHub issues of the service in this folder (one pull request per issue, merged when approved and green), or create a new service or development repo from the factory's templates. Use when the user types /software-factory run, /software-factory run <n>, /software-factory issues, /software-factory new <name> java|dev [proxy], /software-factory context, /software-factory retro, /software-factory lessons, /software-factory stats, or /software-factory followed by anything else (a question, feedback on a job, a new feature).
-argument-hint: "run | run <n> [<n>...] [--ref <path>] | issues | new <name> java [proxy] [--ref <path>] | new <name> dev | context | retro | lessons | stats | <question, feedback or feature>"
+argument-hint: "run | run <n> [<n>...] [--ref <path>] | issues | new <name> java [proxy] [--db postgres|mongo] [--ref <path>] | new <name> dev | context | retro | lessons | stats | <question, feedback or feature>"
 ---
 
 # Software factory
@@ -181,14 +181,14 @@ Work out what the user wants (ask which job when unclear); state changes go thro
 
 ## /software-factory new
 
-Not a job. Kinds: `java` (own Postgres, `templates/java/skeleton`), `java proxy` (no database,
-`proxy-skeleton`: its module forwards `--domain` CRUD to the first `--calls` service; no `--calls`:
-ask which, else a placeholder `backend`), `dev`; missing: ask. Only when the user said so: `--domain
-<Entity>` (default: the name in PascalCase), `--calls a,b`, `--ref <path>` (a local example for its
-jobs). Say in one line what will be created, then run `~/.local/bin/software-factory new <name> java
-[proxy] [--domain X] [--calls a,b] [--ref <path>]` (or `new <name> dev`) in the background. It
-generates the project with its CLAUDE.md, runs `mvn verify` (java), creates the private GitHub repo,
-pushes `main`, registers a java service in the development repo. Report the folder and URL.
+Not a job. Kinds: `java` (own database, `templates/java/skeleton`: `--db postgres` (default) or
+`--db mongo` (MongoDB, `templates/java/mongo` on top); a java service without a stated database:
+ask Postgres or MongoDB), `java proxy` (no database, `proxy-skeleton`: forwards `--domain` CRUD to
+the first `--calls` service; none: ask, else placeholder `backend`), `dev`; missing: ask. Only when
+said: `--domain <Entity>`, `--calls a,b`, `--ref <path>`. Say in one line what will be created, then
+run `~/.local/bin/software-factory new <name> java [proxy] [--db X] [--domain X] [--calls a,b] [--ref
+<path>]` (or `new <name> dev`) in the background. It generates the project, runs `mvn verify`, creates
+the private GitHub repo, pushes `main`, registers a java service in the development repo. Report the folder and URL.
 
 ## Guardrails
 

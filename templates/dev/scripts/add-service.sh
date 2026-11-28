@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
 # Register a Java service in this development repo (idempotent).
 #
-#   scripts/add-service.sh <name> <port> [--db <database>]
+#   scripts/add-service.sh <name> <port> [--db <database> | --mongo <database>]
 #
 # - docker-compose.services.yml: the service, built from ../<name>, on <port>,
 #   alias <name>.factory.local (start it by name)
-# - with --db: database + role <db>_app (password <db>_app) in the init script,
+# - with --db: Postgres database + role <db>_app (password <db>_app) in the init script,
 #   and in the running Postgres when it is up
+# - with --mongo: MongoDB user <db>_app (password <db>_app, readWrite on <db>) in
+#   docker-mounts/mongodb/<name>.js, and in the running MongoDB when it is up
 # - scripts/hosts.txt: <name>.factory.local
 set -euo pipefail
 DEV="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="${1:?name}"; PORT="${2:?port}"; shift 2
-DB=""; [[ "${1:-}" == --db ]] && DB="${2:?database}"
+DB=""; MONGO=""
+case "${1:-}" in
+  --db) DB="${2:?database}" ;;
+  --mongo) MONGO="${2:?database}" ;;
+  "") ;;
+  *) echo "add-service: unknown option $1 (--db <db> or --mongo <db>)" >&2; exit 1 ;;
+esac
 [[ "$NAME" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "add-service: bad name $NAME" >&2; exit 1; }
+for d in "$DB" "$MONGO"; do
+  [[ -z "$d" || "$d" =~ ^[a-z][a-z0-9_]*$ ]] || { echo "add-service: bad database name $d" >&2; exit 1; }
+done
 
-python3 - "$DEV/docker-compose.services.yml" "$NAME" "$PORT" "$DB" <<'PY'
+python3 - "$DEV/docker-compose.services.yml" "$NAME" "$PORT" "$DB" "$MONGO" <<'PY'
 import sys
-path, name, port, db = sys.argv[1:5]
+path, name, port, db, mongo = sys.argv[1:6]
 text = open(path).read()
 if f"\n  {name}:\n" in text:
     sys.exit(0)
 var = name.upper().replace("-", "_")
 deps = "      db:\n        condition: service_healthy\n" if db else ""
+deps += "      mongodb:\n        condition: service_healthy\n" if mongo else ""
 block = f"""  {name}:
     image: ${{{var}_IMAGE:-factory/{name}:local}}
     build: ${{PROJECTS_DIR:-..}}/{name}
@@ -55,6 +67,25 @@ ALTER DATABASE \"$DB\" OWNER TO ${DB}_app;"
     echo "add-service: database $DB ready in the running Postgres"
   fi
 fi
+if [[ -n "$MONGO" ]]; then
+  mkdir -p "$DEV/docker-mounts/mongodb"
+  JS="$DEV/docker-mounts/mongodb/$NAME.js"
+  cat > "$JS" <<EOF
+// $NAME: runs once, on an empty data volume, as root (written by scripts/add-service.sh).
+// The database itself appears on its first write.
+db = db.getSiblingDB("$MONGO");
+if (!db.getUser("${MONGO}_app")) {
+  db.createUser({ user: "${MONGO}_app", pwd: "${MONGO}_app", roles: [{ role: "readWrite", db: "$MONGO" }] });
+}
+print("$NAME: user ${MONGO}_app on database $MONGO");
+EOF
+  if (cd "$DEV" && docker compose ps --status running -q mongodb 2>/dev/null | grep -q .); then
+    (cd "$DEV" && docker compose exec -T mongodb mongosh --quiet -u root -p root --authenticationDatabase admin \
+      --file "/docker-entrypoint-initdb.d/$NAME.js" >/dev/null 2>&1) \
+      && echo "add-service: MongoDB user ${MONGO}_app ready in the running MongoDB" \
+      || echo "add-service: could not reach the running MongoDB; $JS applies on an empty volume"
+  fi
+fi
 grep -qxF "$NAME.factory.local" "$DEV/scripts/hosts.txt" || echo "$NAME.factory.local" >> "$DEV/scripts/hosts.txt"
 [[ -f "$DEV/../$NAME/permissions.txt" ]] && python3 "$DEV/scripts/realm.py" sync "$DEV/../$NAME"
-echo "add-service: $NAME on port $PORT${DB:+, database $DB} (dev-rebuild $NAME; dev-hosts to refresh /etc/hosts)"
+echo "add-service: $NAME on port $PORT${DB:+, database $DB}${MONGO:+, MongoDB $MONGO} (dev-rebuild $NAME; dev-hosts to refresh /etc/hosts)"

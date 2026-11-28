@@ -32,7 +32,8 @@ pattern you will write down:
    three representative classes of each layer you find: controller, service
    (interface + impl?), repository, entity, DTO/request/response, mapper,
    client to other services, exception handler, security filters, config.
-4. Liquibase changelogs (`src/main/resources/liquibase/…` or `db/…`): master file, naming of
+4. Liquibase changelogs (`src/main/resources/liquibase/…` or `db/…`), or for MongoDB
+   (`spring-boot-starter-data-mongodb`) the `@Document` classes, indexes and `MongoTemplate` use: master file, naming of
    changesets and files.
 5. Tests: two or three under `src/test/java`. Unit or Spring tests, mocking
    style, naming, assertion library, test data builders.

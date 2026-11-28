@@ -13,7 +13,8 @@ docs and commits in English (the Bosnian docs are README.bs.md and VODIC.md).
 - `kit/factory/`: copied into each service on attach: `bin/job` (state machine, GitHub),
   `bin/gate`, `bin/route`, `bin/verify` (local check), `checks.sh`, `config.json`, dashboard.
 - `templates/java/`: two skeletons (placeholders `{{...}}`, `ROOT` = root package): `skeleton/`
-  (persistence) and `proxy-skeleton/` (proxy/BFF, own CLAUDE.md); the shared CLAUDE.md, skills,
+  (persistence, Postgres) and `proxy-skeleton/` (proxy/BFF, own CLAUDE.md); `mongo/` turns the
+  persistence skeleton into a MongoDB service (`--database mongo`: remove.txt + overlay/); the shared CLAUDE.md, skills,
   `platform.md` registry, `scripts/new_service.py` (picks the skeleton by role). `templates/dev/`: development repo.
 
 ## Rules
@@ -21,7 +22,8 @@ docs and commits in English (the Bosnian docs are README.bs.md and VODIC.md).
 - Agents keep their one-file / one-line-reply contracts; scripts parse those first lines.
 - Markdown files stay under 200 lines. No former-employer or personal names anywhere: the package is
   `BASE_PACKAGE` (default `com.<user>`).
-- After changing `templates/java/skeleton` or `proxy-skeleton`, generate both roles and run
+- After changing `templates/java/skeleton`, `mongo/` or `proxy-skeleton`, generate all three (persistence
+  on postgres and on mongo, proxy) and run
   `mvn verify` (`templates/java/README.md`). Infrastructure both share (security, `WebClientConfig`,
   `Check`, exceptions, checkstyle) is changed in both. After changing `kit/factory/bin/*`, `python3 -m py_compile`.
 - The template `platform.md` stays empty: `new` registers services in the user's development

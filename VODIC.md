@@ -84,7 +84,7 @@ stari stack na istim portovima, prvo ga zaustavi ili u `development/.env` promij
 
 ## Faza C — novi servis
 
-U Claude Codeu: `/software-factory new invoice java` (ili `... java proxy --calls a,b` za BFF bez baze,
+U Claude Codeu: `/software-factory new invoice java` (`--db mongo` za MongoDB umjesto Postgresa; ili `... java proxy --calls a,b` za BFF bez baze,
 iz proxy skeletona: client → `ClientResponseWrapper` → `ResponseUtil` → servis → controller, a
 referentni modul prosljeđuje na prvi `--calls` servis; `--ref <putanja>` daje svakom jobu lokalni
 projekat kao primjer).

@@ -1,6 +1,6 @@
 ---
 name: sf-reviewer-db
-description: Factory review lens. Reviews a Java/Spring Boot job branch's persistence changes (entities, Liquibase changesets, repositories, queries, transactions) and writes round-N/review-db.md.
+description: Factory review lens. Reviews a Java/Spring Boot job branch's persistence changes (entities or MongoDB documents, Liquibase changesets, indexes, repositories, queries, transactions) and writes round-N/review-db.md.
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 ---
@@ -37,6 +37,9 @@ jobs, accepted by the operator. Follow those tagged `[reviewer-db]` or `[all]` l
    file's format replaces them.
 2. The skill files you review against, as plain files (you can't invoke
    skills): `entity-and-liquibase-conventions`, `repository-conventions`, and `service-layer-conventions` for transactions.
+   A MongoDB service (CLAUDE.md "Database: MongoDB") has `mongo-conventions` instead of the first:
+   review it against that (documents, indexes, `MongoTemplate` queries, `save` after a
+   change, no `@Transactional`), and skip the Changesets and Entity ↔ schema checks below.
    Each is `.claude/skills/<name>/SKILL.md` in the worktree, or, where the
    service has no such skill, `~/.config/software-factory/templates/java/.claude/skills/<name>/SKILL.md`.
 3. `<job folder>/spec.md` and `<job folder>/build.md`. The spec is what was
@@ -67,6 +70,9 @@ re-run the build. Run a command yourself only to confirm a specific finding
 - **Entity ↔ schema**: entity fields, column names, types, lengths and
   nullability match the changeset; audit fields come from `entity/common`; the
   listener is `BaseEntityListener`.
+- **MongoDB**: a new filter or sort field has an index on the document; user text reaches a
+  regex only through `SortHelper`; no `BasicQuery`/`$where` built from request values; a
+  field rename, removal or type change on stored documents is a data change (flag it).
 - **Queries**: new repository methods follow the contract/impl split; every
   new `WHERE`/`JOIN` column has an index or a reason; no N+1 (lazy collections
   read in a loop); projections for list/detail reads; no string-concatenated

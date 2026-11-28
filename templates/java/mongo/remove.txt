@@ -1,0 +1,5 @@
+# Skeleton paths a MongoDB service doesn't get (relative to the generated repo, after the
+# placeholders in names are filled). Then overlay/ is copied over the skeleton.
+src/main/java/ROOT/db
+src/main/resources/liquibase
+.claude/skills/entity-and-liquibase-conventions

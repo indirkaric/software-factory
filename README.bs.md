@@ -56,7 +56,8 @@ piše, pa `update` uvijek prođe. Linux ili WSL (macOS nije testiran).
 
 ```
 /software-factory new development dev   jednom: lokalni stack (pa: dev-up)
-/software-factory new invoice java      servis, registrovan u development repou
+/software-factory new invoice java      servis na Postgresu, registrovan u development repou
+/software-factory new profile java --db mongo   … isto na MongoDB-u
 /software-factory dodaj status fakturi: DRAFT, SENT, PAID   → otvori issue i napravi ga
 /software-factory run                   svi otvoreni issue-i s labelom `factory`
 /software-factory run 1                 issue #1 odmah (isto što i /software-factory-run 1)

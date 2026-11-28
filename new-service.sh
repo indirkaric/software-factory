@@ -2,10 +2,11 @@
 # Create a new project from the factory's templates and put it on GitHub.
 # Usually run through `software-factory new` or `/software-factory new`.
 #
-#   ./new-service.sh --name invoice --kind java|proxy|dev [--domain Invoice] [--calls a,b]
+#   ./new-service.sh --name invoice --kind java|proxy|dev [--db postgres|mongo] [--domain Invoice] [--calls a,b]
 #       [--port 50001] [--dir ~/Desktop/projects] [--ref <project path>] [--public] [--offline]
 #
-#   java     Spring Boot service with its own Postgres database
+#   java     Spring Boot service with its own database: Postgres (JPA, Liquibase; default) or,
+#            with --db mongo, MongoDB (Spring Data MongoDB, MongoTemplate)
 #   proxy    Spring Boot proxy/BFF from templates/java/proxy-skeleton: no database, its reference
 #            module forwards --domain CRUD to the first --calls service
 #   dev      development repo: docker compose with Postgres, Keycloak, LocalStack, aliases
@@ -21,16 +22,17 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 fail() { echo "new: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 cfg() { sed -n "s/^$1=//p" "$HOME/.config/software-factory/config.env" 2>/dev/null | tail -1 || true; }
 
-NAME=""; KIND=""; DOMAIN=""; CALLS=""; PORT=""; REF=""; DIR="$(cfg PROJECTS_DIR)"; VIS="$(cfg REPO_VISIBILITY)"; ONLINE=1
+NAME=""; KIND=""; DATABASE=postgres; DOMAIN=""; CALLS=""; PORT=""; REF=""; DIR="$(cfg PROJECTS_DIR)"; VIS="$(cfg REPO_VISIBILITY)"; ONLINE=1
 while (( $# )); do
   case "$1" in
     --name) NAME="$2"; shift 2 ;;
     --kind) KIND="$2"; shift 2 ;;
+    --db) DATABASE="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
     --calls) CALLS="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
@@ -43,6 +45,8 @@ while (( $# )); do
   esac
 done
 [[ -n "$NAME" && -n "$KIND" ]] || usage 1
+[[ "$DATABASE" == postgres || "$DATABASE" == mongo ]] || fail "--db is postgres or mongo, not $DATABASE"
+[[ "$DATABASE" == postgres || "$KIND" == java ]] || fail "--db mongo is for a java service (a proxy or dev repo has no database)"
 [[ "$NAME" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || fail "name must be kebab-case: $NAME"
 DIR="${DIR:-$HOME/Desktop/projects}"; VIS="${VIS:-private}"
 mkdir -p "$DIR"; DIR="$(cd "$DIR" && pwd)"; TARGET="$DIR/$NAME"
@@ -90,10 +94,10 @@ import sys
 for line in open(sys.argv[1]):
     c = [x.strip() for x in line.strip().strip("|").split("|")]
     if len(c) == 6 and c[2].isdigit():
-        print(c[0], c[2], "db" if "persistence" in c[5] else "-")
+        print(c[0], c[2], "-" if "persistence" not in c[5] else "mongo" if "mongo" in c[5] else "db")
 PY
   while read -r svc port db; do
-    "$TARGET/scripts/add-service.sh" "$svc" "$port" $([[ "$db" == db ]] && echo --db "${svc//-/_}") >/dev/null
+    "$TARGET/scripts/add-service.sh" "$svc" "$port" $([[ "$db" != - ]] && echo "--$db" "${svc//-/_}") >/dev/null
     echo "    registered $svc ($port)"
   done
   git -C "$TARGET" init -q -b main && git -C "$TARGET" add -A && git -C "$TARGET" commit -q -m "Development stack from the software factory"
@@ -115,9 +119,11 @@ fi
 ROLE=persistence; [[ "$KIND" == proxy ]] && ROLE=proxy
 # Default domain: the name in PascalCase, or its last word when that is over 20 characters.
 DOMAIN="${DOMAIN:-$(python3 -c 'import sys; w = [x.capitalize() for x in sys.argv[1].split("-")]; d = "".join(w); print(d if len(d) <= 20 else w[-1][:20])' "$NAME")}"
-step "generate $NAME ($ROLE, domain $DOMAIN${CALLS:+, calls $CALLS})"
+DBNOTE=""; [[ "$ROLE" == persistence ]] && DBNOTE=" on $DATABASE"
+step "generate $NAME ($ROLE$DBNOTE, domain $DOMAIN${CALLS:+, calls $CALLS})"
 PKG="$(cfg BASE_PACKAGE)"
 ARGS=(--name "$NAME" --role "$ROLE" --domain "$DOMAIN" --target "$TARGET" --registry "$REG")
+[[ "$ROLE" == persistence ]] && ARGS+=(--database "$DATABASE")
 [[ -n "$PKG" ]] && ARGS+=(--package-prefix "$PKG")   # unset: com.<your user name>
 [[ -n "$CALLS" ]] && ARGS+=(--calls "$CALLS")
 [[ -n "$PORT" ]] && ARGS+=(--port "$PORT")
@@ -145,7 +151,10 @@ PY
 fi
 if [[ -x "$DEV/scripts/add-service.sh" ]]; then
   step "development repo $DEV"
-  if [[ "$ROLE" == persistence ]]; then "$DEV/scripts/add-service.sh" "$NAME" "$PORT" --db "${NAME//-/_}"
+  if [[ "$ROLE" == persistence && "$DATABASE" == mongo ]]; then
+    if grep -q -- '--mongo' "$DEV/scripts/add-service.sh"; then "$DEV/scripts/add-service.sh" "$NAME" "$PORT" --mongo "${NAME//-/_}"
+    else fail "$DEV/scripts/add-service.sh has no --mongo yet: copy scripts/add-service.sh and the mongodb service from the factory's templates/dev, then run: $DEV/scripts/add-service.sh $NAME $PORT --mongo ${NAME//-/_}"; fi
+  elif [[ "$ROLE" == persistence ]]; then "$DEV/scripts/add-service.sh" "$NAME" "$PORT" --db "${NAME//-/_}"
   else "$DEV/scripts/add-service.sh" "$NAME" "$PORT"; fi
   if (( ONLINE )) && [[ -z "$(git -C "$DEV" status --porcelain -- . ':!docker-compose.services.yml' ':!docker-mounts' ':!scripts/hosts.txt' ':!platform.md')" ]]; then
     git -C "$DEV" add docker-compose.services.yml docker-mounts scripts/hosts.txt platform.md
@@ -159,6 +168,6 @@ else
 fi
 
 step "done"
-echo "service: $TARGET (port $PORT, $ROLE)"
+echo "service: $TARGET (port $PORT, $ROLE$DBNOTE)"
 (( ONLINE )) && echo "github:  https://github.com/$OWNER/$NAME"
 echo "next:    open Claude Code in $TARGET and run /software-factory <feature> or /software-factory run"

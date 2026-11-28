@@ -86,10 +86,10 @@ jobs, accepted by the operator. Follow those tagged `[builder]` or `[all]` like 
   validator runs before any change; the controller never touches a repository,
   entity, mapper or DTO; entities, repositories, mappers and DTOs live at the
   root, never under `modules/`; every new package has `package-info.java`.
-- Liquibase: a new file in `liquibase/changes/` numbered as the spec says (the
-  factory reserved that number for this job; never pick another), included from
-  `changelog.xml`, with a rollback per changeset. Never edit an existing
-  changeset unless intake's `REQUESTS:` has `schema-change` and the spec says so.
+- Postgres: a new Liquibase file in `liquibase/changes/` numbered as the spec says
+  (reserved for this job), included from `changelog.xml`, a rollback per changeset;
+  never edit one unless `REQUESTS:` has `schema-change`. MongoDB (CLAUDE.md "Database:
+  MongoDB"): no Liquibase, no `@Transactional`; `mongo-conventions` (indexes, `save`).
 - A new permission (`READ-INVOICE`): a constant in `Constants.ApiScopes`, the
   `@PreAuthorize` on the endpoint, and a line in `permissions.txt` with the
   groups the spec names (`READ-INVOICE  Manager,Employee`). Never edit the
@@ -100,7 +100,7 @@ jobs, accepted by the operator. Follow those tagged `[builder]` or `[all]` like 
   files excepted) and never edit one.
 - Every feature must work when the service runs: the factory boots your branch
   (with the task's other services and their callers) against the local
-  Postgres/Keycloak/LocalStack and calls the endpoints in the spec's
+  Postgres or MongoDB/Keycloak/LocalStack and calls the endpoints in the spec's
   `## Local check` after the reviews. Configuration the app needs at
   startup goes in `application.yaml` with a working local default.
 - Markdown files you write or change stay under 200 lines.

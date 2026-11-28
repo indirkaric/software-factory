@@ -1,5 +1,5 @@
 # Local infrastructure for every service: Postgres, Keycloak, LocalStack (AWS).
-# Optional: Azurite, Redis (start them by name). Services live in
+# Optional: Azurite, Redis, MongoDB (start them by name; a MongoDB service starts `mongodb`). Services live in
 # docker-compose.services.yml (scripts/add-service.sh adds them). `.env` sets
 # COMPOSE_FILE, so a plain `docker compose` in this folder uses all three files.
 name: factory
@@ -92,9 +92,31 @@ services:
       factory:
         aliases: [redis.factory.local]
 
+  mongodb:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: root
+    volumes:
+      # *.js here run once, on an empty volume, as root; scripts/add-service.sh --mongo adds one
+      # per service (its user <db>_app) and applies it to a running MongoDB too.
+      - ./docker-mounts/mongodb:/docker-entrypoint-initdb.d:ro
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet -u root -p root --authenticationDatabase admin --eval 'db.runCommand({ping: 1}).ok'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      factory:
+        aliases: [mongodb.factory.local]
+
 volumes:
   pg-data:
   redis-data:
+  mongo-data:
 
 networks:
   factory:

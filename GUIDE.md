@@ -74,7 +74,7 @@ other stack that uses the same ports first, or move this one with `DB_PORT`, `AU
 
 ## Phase C — a new service
 
-In Claude Code: `/software-factory new invoice java` (or `... java proxy --calls a,b` for a BFF without a
+In Claude Code: `/software-factory new invoice java` (`--db mongo` for MongoDB instead of Postgres; or `... java proxy --calls a,b` for a BFF without a
 database, generated from the proxy skeleton: client → `ClientResponseWrapper` → `ResponseUtil` →
 service → controller, its reference module forwarding to the first `--calls` service; add
 `--ref <path>` to give every job a local project as example). It generates the

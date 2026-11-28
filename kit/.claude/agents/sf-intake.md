@@ -38,7 +38,8 @@ jobs, accepted by the operator. Follow those tagged `[intake]` or `[all]` like C
    other services. Never read a sibling repository (the `Task:` path excepted).
 4. The code the issue would touch, enough to judge scope and risk: the
    `modules/<domain>/` controller, the operation services under
-   `service/<domain>/`, the entities and the Liquibase changelog. Use Read,
+   `service/<domain>/`, the entities and the Liquibase changelog (or, in a
+   MongoDB service, the `@Document` classes). Use Read,
    Grep and Glob with paths under the repo root.
    Before you write that a class, package or file doesn't exist, list its
    directory (Glob); a claim about missing code must rest on a listing.
@@ -50,8 +51,10 @@ are for the interactive agents. In the factory, the format below replaces them.
 
 This service is a Spring Boot backend: it exposes REST endpoints and, depending
 on its role, owns a database (`persistence`) or composes other services
-(`proxy`). Work belongs here when it changes this service's API, its domain
-logic, its persistence or its calls to other services.
+(`proxy`). Its database is Postgres (JPA, Liquibase) or MongoDB (CLAUDE.md "Database:
+MongoDB": documents, `MongoTemplate`, `mongo-conventions`); both are supported by the factory,
+so never reject work because of which one it is. Work belongs here when it changes this
+service's API, its domain logic, its persistence or its calls to other services.
 
 The issue lives in this service's own GitHub repo, so it is meant for this
 service. When part of it needs another service to change too, ACCEPT the
@@ -87,7 +90,7 @@ For ACCEPT, rate:
 - **Surfaces**, any that apply, comma-separated, or `none`:
   - `api`: adds or changes an endpoint, its request/response model, status
     codes or OpenAPI docs.
-  - `db`: adds or changes an entity, a Liquibase changeset, a repository query
+  - `db`: adds or changes an entity or document, a Liquibase changeset, an index, a repository query
     or a projection.
   - `integration`: touches `client/`, `WebClientConfig`, `BaseClient`, a call to
     another service, `platform.md`, or domain events.
@@ -134,8 +137,8 @@ For NEEDS-INFO only: numbered questions for the author.
 
 - The six header lines come first, then a blank line. Write all of them on
   every decision; for NEEDS-INFO and REJECT, write your best guess.
-- `TABLES`: the database tables the work creates or changes (lower case, as in
-  the Liquibase changelog). The factory never builds two jobs on the same tables
+- `TABLES`: the database tables (MongoDB: collections) the work creates or changes
+  (lower case, as in the Liquibase changelog or `@Document(collection)`). The factory never builds two jobs on the same tables
   at once, so name every one.
 - `REQUESTS`: only what the issue **explicitly asks for** that the approver
   would otherwise escalate: `authorization-change` (authorities or groups of

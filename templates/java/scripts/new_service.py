@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Instantiate a new microservice repo from a skeleton and this template's Claude setup.
 
-Two skeletons, one per role: ../skeleton (persistence: own Postgres, reference CRUD module from entity
+Two skeletons, one per role: ../skeleton (persistence: own database, reference CRUD module from entity
 to controller) and ../proxy-skeleton (proxy/BFF: no database; the reference module forwards {{Domain}}
 CRUD to the first --calls service through client -> ClientResponseWrapper -> ResponseUtil).
+A persistence service uses Postgres (JPA, Liquibase) by default; --database mongo applies ../mongo
+on top of the skeleton: remove.txt drops the JPA/Liquibase parts, overlay/ replaces the persistence
+layer with Spring Data MongoDB (MongoTemplate), and the pom, CI and CLAUDE.md are adapted here.
 
 Deterministic on purpose: the infrastructure is copied, never re-generated, so every
 service starts from the same verified code. Usage:
 
     python3 scripts/new_service.py --name invoice --role persistence --domain Invoice \
-        [--calls identity] [--port 50001] [--package-prefix com.acme | --root-package com.acme.invoice] \
+        [--database postgres|mongo] [--calls identity] [--port 50001] [--package-prefix com.acme | --root-package com.acme.invoice] \
         [--db invoice] [--api-prefix invoice] [--coverage 0.80] [--target ../invoice] \
         [--registry <platform.md>]
 
@@ -26,6 +29,8 @@ from pathlib import Path
 
 TEMPLATE = Path(__file__).resolve().parent.parent
 SKELETONS = {"persistence": TEMPLATE / "skeleton", "proxy": TEMPLATE / "proxy-skeleton"}
+MONGO = TEMPLATE / "mongo"
+MONGO_SKILL = ".claude/skills/mongo-conventions"
 REGISTRY_REL = ".claude/skills/inter-service-propagation/platform.md"
 REGISTRY = TEMPLATE / REGISTRY_REL
 FIRST_PORT = 50001
@@ -76,6 +81,8 @@ def parse_args():
     parser.add_argument("--root-package", help="default: <package-prefix>.<name with underscores>")
     parser.add_argument("--package-prefix", help="default: com.<your user name> (default_prefix)")
     parser.add_argument("--registry", type=Path, help="platform.md to read and append to (default: the template's)")
+    parser.add_argument("--database", default="postgres", choices=["postgres", "mongo"],
+                        help="persistence only: Postgres (JPA, Liquibase; default) or MongoDB")
     parser.add_argument("--db", help="database and schema name, default: name with underscores")
     parser.add_argument("--api-prefix")
     parser.add_argument("--coverage", default="0.80")
@@ -89,6 +96,10 @@ def parse_args():
         sys.exit(f"--domain must be PascalCase, at most 20 characters: {args.domain}")
     if not re.match(r"^0(\.\d+)?$|^1(\.0+)?$", args.coverage) or float(args.coverage) < 0.80:
         sys.exit(f"--coverage must be between 0.80 and 1: {args.coverage}")
+    if args.role == "proxy" and args.database != "postgres":
+        sys.exit("--database is for a persistence service; a proxy has no database")
+    if args.role == "proxy":
+        args.database = None
     snake = args.name.replace("-", "_")
     args.root_package = args.root_package or f"{args.package_prefix or default_prefix()}.{snake}"
     if not re.match(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$", args.root_package):
@@ -155,10 +166,89 @@ def wire_calls(args, values, rows):
 
 def register(args, values):
     base = f"http://{args.name}.factory.local:{args.port}/{args.api_prefix}/"
-    row = f"| {args.name} | {args.name}.factory.local | {args.port} | {base} | nothing | {args.role} |"
+    row = f"| {args.name} | {args.name}.factory.local | {args.port} | {base} | nothing | {role_note(args)} |"
     text = REGISTRY.read_text(encoding="utf-8")
     last = [line for line in text.splitlines() if line.startswith("|") and line.rstrip().endswith("|")][-1]
     REGISTRY.write_text(text.replace(last, last + "\n" + row, 1), encoding="utf-8")
+
+
+def role_note(args):
+    """The registry's Notes column: the role, plus the database when it isn't Postgres."""
+    return f"{args.role} (mongo)" if args.database == "mongo" else args.role
+
+
+# CLAUDE.md lines that differ in a MongoDB service (shared CLAUDE.md -> MongoDB wording).
+MONGO_CLAUDE = [
+    ("entity/<Entity>  entity/common/(Internal|Audit|External)Entity  entity/listener/BaseEntityListener",
+     "entity/<Document> (@Document)  entity/common/(Internal|Audit|External)Entity\n"
+     "entity/listener/BaseEntityListener (Mongo BeforeConvertEvent: audit fields)"),
+    ("impl/<Domain>Repository (Criteria API + <Entity>_ metamodel)",
+     "impl/<Domain>Repository (MongoTemplate + Query/Criteria)"),
+    ("util/SortHelper (orders, LIKE escaping)", "util/SortHelper (Mongo Sort, regex quoting)"),
+    ("config/  security/  exception/  constants/  db/config|model|constants", "config/  security/  exception/  constants/"),
+    ("Repository (Criteria: count + page)", "Repository (MongoTemplate: count + page)"),
+    ("validator → set fields → 204", "validator → set fields → save → 204"),
+    ("| `entity-and-liquibase-conventions` | entities, audit fields, Liquibase, datasource routing |",
+     "| `mongo-conventions` | documents, embedded objects, indexes, audit fields, no transactions |"),
+    ("provides Postgres, Keycloak", "provides MongoDB (`dev-mongo`), Keycloak"),
+    ("(`@PreAuthorize`) and `@Transactional`\n  classes are CGLIB-proxied",
+     "(`@PreAuthorize`) and other proxied\n  beans are CGLIB-proxied"),
+]
+
+MONGO_SECTION = """
+## Database: MongoDB
+
+This service stores its data in MongoDB with Spring Data MongoDB (`MongoTemplate`), not Postgres:
+no JPA, no Liquibase, no `@Transactional`. Documents extend `entity/common/ExternalEntity`
+(internal `id`, public unique `entityId`, audit fields); indexes are annotations on the documents
+(`auto-index-creation`); a modify service ends with `repository.save` (no dirty checking).
+Everything about documents, indexes and data changes is in `mongo-conventions`; the repository
+shape in `repository-conventions`.
+"""
+
+
+def apply_mongo(target):
+    """Turn the copied Postgres skeleton into a MongoDB service (before placeholders are filled)."""
+    for line in (MONGO / "remove.txt").read_text(encoding="utf-8").splitlines():
+        rel = line.strip()
+        if rel and not rel.startswith("#"):
+            path = target / rel
+            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+    shutil.copytree(MONGO / "overlay", target, dirs_exist_ok=True)
+
+    pom = target / "pom.xml"
+    text = pom.read_text(encoding="utf-8")
+    for artifact in ("spring-boot-starter-data-jpa", "postgresql", "liquibase-core"):
+        text, n = re.subn(rf"\n        <dependency>\n            <groupId>[^<]+</groupId>\n"
+                          rf"            <artifactId>{artifact}</artifactId>\n        </dependency>", "", text)
+        assert n == 1, artifact
+    text = text.replace("""        <dependency>
+            <groupId>org.mapstruct</groupId>
+            <artifactId>mapstruct</artifactId>""", """        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-mongodb</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.mapstruct</groupId>
+            <artifactId>mapstruct</artifactId>""", 1)
+    text, n1 = re.subn(r"\n            <plugin>\n                <groupId>org.liquibase</groupId>.*?</plugin>", "", text, flags=re.S)
+    text, n2 = re.subn(r"\n                        <path>\n                            <!-- Criteria API metamodel.*?</path>",
+                       "", text, flags=re.S)
+    text, n3 = re.subn(r"\n                    <systemPropertyVariables>.*?</systemPropertyVariables>", "", text, flags=re.S)
+    assert (n1, n2, n3) == (1, 1, 1), (n1, n2, n3)
+    pom.write_text(text, encoding="utf-8")
+
+    ci = target / ".github/workflows/ci.yml"
+    text = ci.read_text(encoding="utf-8")
+    ci.write_text(re.sub(r"\n  migrations:\n.*", "\n", text, flags=re.S).rstrip() + "\n", encoding="utf-8")
+
+    claude = target / "CLAUDE.md"
+    text = claude.read_text(encoding="utf-8")
+    for old, new in MONGO_CLAUDE:
+        assert old in text, old
+        text = text.replace(old, new)
+    claude.write_text(text.replace("\n## Non-negotiable\n", MONGO_SECTION + "\n## Non-negotiable\n", 1),
+                      encoding="utf-8")
 
 
 def platform_changes(args, values, rows):
@@ -227,6 +317,14 @@ def fill(text, values):
     return text
 
 
+def database_fact(args):
+    if args.database == "mongo":
+        return f"MongoDB `{args.db}` (user `{args.db}_app`, `spring.data.mongodb.uri`); see `mongo-conventions`"
+    if args.database == "postgres":
+        return f"Postgres `{args.db}`, schema `{args.db}` (role `{args.db}_app`)"
+    return "none (proxy)"
+
+
 def service_facts(args, values):
     skeleton_name = SKELETONS[args.role].name
     proxy_note = "" if args.role != "proxy" else f"""
@@ -249,13 +347,13 @@ reference module at a real service, or delete the module once a real one exists.
 | Host alias | `{args.name}.factory.local` |
 | Root package | `{args.root_package}` |
 | Role | `{args.role}` |
-| Database / schema | {"`" + args.db + "` (role `" + args.db + "_app`)" if args.role == "persistence" else "none (proxy)"} |
+| Database | {database_fact(args)} |
 | Inbound filters | service-communication-id → correlation-id → user-id → Keycloak JWT (realm `factory`) |
 | Inbound callers | `{values["{{ServiceName}}"]}` accepts `Constants.TRUSTED_CLIENTS` only (`UI.{values["{{ServiceName}}"]}`) |
 | Outbound clients | {', '.join('`' + c + '`' for c in args.calls) or 'none'} — base URIs in `application.yaml`, ids in `Constants`; each wrapper extends `client/BaseClient` |
 | Coverage gate | `{args.coverage}` instruction and line coverage (never below 0.80) |
 | Permissions | `permissions.txt` (the factory adds them to the development realm) |
-| CI | `.github/workflows/ci.yml`: `mvn verify` on every push and PR{" + Liquibase update/rollback test" if args.role == "persistence" else ""} |
+| CI | `.github/workflows/ci.yml`: `mvn verify` on every push and PR{" + Liquibase update/rollback test" if args.database == "postgres" else ""} |
 | Local run | `development` repo: `dev-up`, then `mvn spring-boot:run` (see README.md) |
 
 Infrastructure comes from the software factory's {skeleton_name}
@@ -281,6 +379,11 @@ def main():
         shutil.copy2(TEMPLATE / "CLAUDE.md", args.target / "CLAUDE.md")
     shutil.copytree(TEMPLATE / ".claude", args.target / ".claude", dirs_exist_ok=True)
     shutil.copy2(REGISTRY, args.target / REGISTRY_REL)  # the registry as it is now
+
+    if args.database == "mongo":
+        apply_mongo(args.target)
+    else:
+        shutil.rmtree(args.target / MONGO_SKILL, ignore_errors=True)
 
     for rel in TEMPLATE_ONLY:
         path = args.target / rel
@@ -316,7 +419,7 @@ def main():
     platform_changes(args, values, rows)
     if not args.no_register:
         register(args, values)
-    print(f"Created {args.target} ({args.role}, port {args.port}, package {args.root_package})")
+    print(f"Created {args.target} ({role_note(args)}, port {args.port}, package {args.root_package})")
     if args.downstream == PLACEHOLDER_DOWNSTREAM and not args.calls:
         print(f"Note: no --calls, so the reference module forwards to the placeholder '{args.downstream}'")
     print(f"Registry: {'skipped' if args.no_register else REGISTRY}; outside changes: {args.target / 'PLATFORM_CHANGES.md'}")

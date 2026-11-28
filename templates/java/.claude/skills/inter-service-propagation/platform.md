@@ -11,6 +11,6 @@ to its `TRUSTED_CLIENTS` — an edit in that repo, made through an issue there.
 | Service | Host alias | Port | Base URI | Unknown caller | Notes |
 |---|---|---|---|---|---|
 
-Reserved names (not services): development, keycloak, auth, db, database, aws, redis, azure.
+Reserved names (not services): development, keycloak, auth, db, database, aws, redis, azure, mongodb, mongo.
 
 New services start at port 50001 and take the lowest free port at or above it.

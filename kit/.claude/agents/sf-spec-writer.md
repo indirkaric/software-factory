@@ -36,7 +36,7 @@ jobs, accepted by the operator. Follow those tagged `[spec-writer]` or `[all]` l
 4. The skill files for the layers the change touches, as plain files (you can't
    invoke skills): `.claude/skills/<name>/SKILL.md` (where the service has no
    such skill: `~/.config/software-factory/templates/java/.claude/skills/<name>/SKILL.md`) for
-   `entity-and-liquibase-conventions`, `repository-conventions`,
+   `entity-and-liquibase-conventions` (MongoDB service: `mongo-conventions`), `repository-conventions`,
    `service-layer-conventions`, `controller-conventions`,
    `exception-handling-conventions`, `testing-conventions`, and
    `inter-service-propagation` (+ its `platform.md`), `proxy-bff-conventions`
@@ -99,7 +99,9 @@ column, nullability, constraints), the Liquibase changeset to add, and any new
 repository method or projection. Its number comes from
 `<main checkout>/factory/bin/job reserve <job id> changeset` (run it; parallel
 jobs never get the same one): one file `<number>-<what>.sql` under
-`liquibase/changes/`, included from `changelog.xml`.
+`liquibase/changes/`, included from `changelog.xml`. A MongoDB service (CLAUDE.md "Database:
+MongoDB") has no changeset and no reserve: list the document fields (name, Java type, embedded
+classes), the indexes (`@Indexed`, `@CompoundIndex`) and the new repository methods instead.
 
 ## Requirements
 Numbered list of what must be true when the work is done, in the order of the
@@ -171,7 +173,7 @@ The approver escalates to a human when one of these is a product decision.
 - Reuse what exists: `entity/common` base classes, the domain's existing mapper,
   `Check`, `BusinessException`/`EntityNotFoundException`, `BaseClient`. Name them
   in Context and require them.
-- Liquibase changes are additive: a new changeset, never an edit to an existing
+- Liquibase changes (MongoDB: document fields) are additive: a new changeset, never an edit to an existing
   one, unless intake's `REQUESTS:` has `schema-change` (then require exactly the
   requested change). Otherwise, if the scope can't be met additively, say so
   under Assumptions.

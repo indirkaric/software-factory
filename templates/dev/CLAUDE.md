@@ -12,6 +12,7 @@ no Java code, no factory jobs. Talk to the user in Bosnian; files and commits in
 | `aws` (aws.factory.local) | LocalStack 3.8 | 4566 | s3, sqs, ses; region `eu-west-1`; keys `test`/`test`; bucket `factory-local` |
 | `azurite` (azure.factory.local) | Azurite | 10000-10002 | on demand: `docker compose up -d azurite` |
 | `redis` (redis.factory.local) | redis:7 | 6379 | on demand: `docker compose up -d redis` |
+| `mongodb` (mongodb.factory.local) | mongo:8.0 | 27017 | `root`/`root`; one database + user `<db>_app` per MongoDB service; `dev-mongo` |
 
 Keycloak users (password = user name) and groups: `admin` (Administrator: every
 permission), `manager` (Manager), `user` (Employee), `basic` (none). A permission is a realm
@@ -25,6 +26,7 @@ role + a client scope + a scope mapping, all one name (`READ-USER`); services re
 - `docker-compose.services.yml`: Java services built from `../<name>`; one block per service,
   written by `scripts/add-service.sh`. `.env` sets `COMPOSE_FILE` to all three.
 - `docker-mounts/postgres/init-scripts/01_create_databases.sql`: runs on an empty volume only.
+- `docker-mounts/mongodb/<service>.js`: MongoDB users per service; runs on an empty volume only.
 - `docker-mounts/keycloak/factory-realm.json`: imported on Keycloak's first start.
 - `docker-mounts/localstack/*.sh`: LocalStack ready hooks (buckets, queues).
 - `platform.md`: the registry of services (host, port, base URI), written by `software-factory
@@ -35,7 +37,7 @@ role + a client scope + a scope mapping, all one name (`READ-USER`); services re
 
 ## Rules
 
-- A new service is registered with `scripts/add-service.sh <name> <port> [--db <db>]`, never
+- A new service is registered with `scripts/add-service.sh <name> <port> [--db <db> | --mongo <db>]`, never
   by hand-editing the services file.
 - Permissions only through `scripts/realm.py` (`dev-perm add|sync|apply`): it edits the realm
   JSON and the running Keycloak alike; `dev-up` re-applies the JSON. Services list theirs in

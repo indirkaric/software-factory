@@ -3,12 +3,12 @@
 #
 #   software-factory setup                 once per machine: GitHub token, Claude Code skill + agents, MCP
 #   software-factory update                pull the newest factory and reinstall it
-#   software-factory new <name> java [proxy] [--domain X] [--calls a,b] [--port N] [--ref <path>]
+#   software-factory new <name> java [proxy] [--db postgres|mongo] [--domain X] [--calls a,b] [--port N] [--ref <path>]
 #                                          [--public] [--offline]
-#                                          new Spring Boot service (proxy = no database) on GitHub;
+#                                          new Spring Boot service (Postgres, or --db mongo; proxy = no database) on GitHub;
 #                                          --ref: a local project agents read as an example
 #   software-factory new <name> dev [--public] [--offline]
-#                                          new development repo (compose: Postgres, Keycloak, LocalStack)
+#                                          new development repo (compose: Postgres, Keycloak, LocalStack, MongoDB)
 #   software-factory doctor [dir]          check the tools, the token's GitHub permissions, a repo
 #   software-factory attach [dir]          (run by /software-factory) put factory/ into a service repo
 #
@@ -92,7 +92,7 @@ case "$cmd" in
 
   new)
     need_setup
-    [[ $# -ge 2 && "$1" != -* ]] || fail "usage: software-factory new <name> java [proxy] | dev  [options]"
+    [[ $# -ge 2 && "$1" != -* ]] || fail "usage: software-factory new <name> java [proxy] [--db postgres|mongo] | dev  [options]"
     name="$1"; kind="$2"; shift 2
     if [[ "$kind" == java && "${1:-}" == proxy ]]; then kind=proxy; shift; fi
     [[ "$kind" == java || "$kind" == proxy || "$kind" == dev ]] || fail "kind is java, java proxy or dev, not '$kind'"

@@ -71,7 +71,8 @@ the work itself, so approve it when the diff does exactly that and no more):
 - removes a line from `permissions.txt` or gives an existing permission to more groups;
 - changes the data of existing rows, or alters, renames or drops an existing
   column or table in a Liquibase changeset (a new table, or a new nullable or
-  defaulted column, is fine);
+  defaulted column, is fine); in a MongoDB service, renames, removes or retypes a field of
+  stored documents or rewrites existing documents (a new optional field or index is fine);
 - adds a dependency the issue or spec doesn't call for, upgrades one, adds a
   dependency that isn't managed by the Spring Boot BOM and isn't a well-known
   library, adds or changes a plugin, or changes the JaCoCo or checkstyle setup;

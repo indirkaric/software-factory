@@ -41,6 +41,8 @@ dev-curl()    { curl -s -H "Authorization: Bearer $(dev-token "${DEV_USER:-admin
 dev-s3()      { AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test aws --region eu-west-1 --endpoint-url "http://localhost:$(_port AWS_PORT 4566)" s3 "$@"; }
 dev-azure()   { _dc up -d azurite; }
 dev-redis()   { _dc up -d --wait redis; }
+dev-mongo()   { _dc up -d --wait mongodb; }
+dev-mongosh() { _dc exec mongodb mongosh -u root -p root --authenticationDatabase admin "${1:-admin}"; }
 dev-perm()    { python3 "$DEV_HOME/scripts/realm.py" "${@:-list}"; }   # Keycloak permissions
 dev-help() {
   cat <<'HELP'
@@ -54,10 +56,11 @@ dev-token [user] access token (admin|manager|user|basic, password = name)
 dev-curl <url>   curl with a token (DEV_USER=manager dev-curl ...)
 dev-s3 <args>    aws s3 against LocalStack (bucket factory-local)
 dev-azure        start Azurite              dev-redis   start Redis
+dev-mongo        start MongoDB              dev-mongosh [db]  mongosh as root
 dev-perm [list]  permissions and groups; dev-perm add READ-X --groups Manager
 dev-perm sync ../<svc>   add a service's permissions.txt to the realm (live too)
 dev-hosts        map *.factory.local to 127.0.0.1 in /etc/hosts (sudo)
-dev-add <name> <port> [--db <db>]   register a service (software-factory new does it)
+dev-add <name> <port> [--db <db> | --mongo <db>]   register a service (software-factory new does it)
 Keycloak admin: http://localhost:8080 (admin/admin); ports in .env
 HELP
 }
