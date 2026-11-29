@@ -50,7 +50,7 @@ install_global() {
   rm -f "$CLAUDE_DIR"/agents/sf-*.md
   cp "$HERE"/kit/.claude/agents/sf-*.md "$CLAUDE_DIR/agents/"
   ln -sfn "$HERE/templates" "$CONF/templates"
-  cp "$HERE/kit/hooks/gate-hook" "$CONF/bin/gate-hook" && chmod +x "$CONF/bin/gate-hook"
+  for h in gate-hook ref-hook; do cp "$HERE/kit/hooks/$h" "$CONF/bin/$h" && chmod +x "$CONF/bin/$h"; done
   ln -sfn "$HERE/software-factory" "$HOME/.local/bin/software-factory"
   echo "==> /software-factory, /software-factory-run and $(ls "$HERE"/kit/.claude/agents/sf-*.md | wc -l) sf-* agents installed in $CLAUDE_DIR"
   echo "==> templates: $CONF/templates -> $HERE/templates; command: ~/.local/bin/software-factory"

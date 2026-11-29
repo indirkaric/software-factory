@@ -70,12 +70,17 @@ is never written to, so `update` always fast-forwards. Linux or WSL (macOS: unte
 /software-factory stats                 first-pass rate, rounds, who sends jobs back, trend
 ```
 
-**Reference project** (optional): `--ref <path>` names a local project the agents read as an
-example (domain logic, shape), never edit. On `new … --ref` it is the default for every job of
-that service; on `run <n> --ref` (or a feature request that names one) for that job;
-`--ref none` drops the default. The spec writer picks its relevant files and lists them as
-`reference` lines; the builder reads only those. CLAUDE.md, the skills and the skeleton still
-win, and names, packages, headers and URLs are never copied from it.
+**Reference project** (optional): a local project where the work is already done, which every
+agent of the job (intake, spec writer, builder, reviewers, verifier, approver) may read but never
+change. Name it with `--ref <path>` (`new … --ref`: default for every job of that service; `run <n>
+--ref`: that job; `--ref none`: none), or in the issue itself: `Reference: <path>` or `Koristi
+referentni projekat <path>` in the body or the author's comments. `--ref` wins. A path from the
+issue is untrusted: it must be a git project under `reference_roots` in `factory/config.json`
+(default: the folder the service sits in), not the service itself. The spec writer cites its
+files as `reference <path> (flow|rules|shape)` and maps every flow step and rule to an acceptance
+criterion or a reasoned exemption; reviewers and the approver check the diff against that. The
+build doesn't start until every cited file is copied. Read access is granted by the agents'
+`ref-hook` only while the job runs. Names, packages, headers and URLs are never copied from it.
 
 Open several Claude Code sessions in the same repo and run different issues in each: every
 job has its own git worktree and branch, and a session claims a job before it works on it.

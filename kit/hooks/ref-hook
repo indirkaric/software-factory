@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""PreToolUse hook of the sf-* agents, installed once per machine by `software-factory setup`.
+
+A job with a reference project lists `<job folder> → <reference>` in
+~/.config/software-factory/reference-grants.json while it runs (factory/bin/job
+writes it on every save). For those folders only, and only while the job's
+job.json is not merged or rejected:
+
+- Read, Grep and Glob inside the reference are allowed without asking;
+- `git -C <reference> log|show|grep …` is allowed, run with the reference's own
+  pager, fsmonitor, external diff and textconv switched off (its .git/config is
+  not trusted);
+- Edit, Write and NotebookEdit there, and any other shell command naming it, are refused.
+
+Anything else gets no decision from this hook (the usual permission rules apply).
+"""
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+CONF = Path(os.environ.get("SF_CONF", Path.home() / ".config/software-factory"))
+TERMINAL = {"merged", "rejected"}
+READ = {"Read", "Grep", "Glob"}
+WRITE = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+GIT_READ = {"log", "show", "grep"}
+# git options that write files, run programs or open a pager
+GIT_UNSAFE = ("--output", "-O", "--open-files-in-pager", "--ext-diff", "--textconv", "-c", "--exec",
+              "--config-env", "--git-dir", "--work-tree", "-C")
+# The allowed command is run re-quoted (shlex.join), so the shell expands nothing in it;
+# chains and redirections are refused outright.
+SHELL_META = re.compile(r"[;&|`<>\n]|\$\(")
+
+
+def decide(decision, reason, updated=None):
+    out = {"hookEventName": "PreToolUse", "permissionDecision": decision,
+           "permissionDecisionReason": reason}
+    if updated is not None:
+        out["updatedInput"] = updated
+    print(json.dumps({"hookSpecificOutput": out}))
+    sys.exit(0)
+
+
+def active_refs():
+    try:
+        grants = json.loads((CONF / "reference-grants.json").read_text())
+    except (OSError, ValueError):
+        return []
+    refs = []
+    for job_folder, ref in grants.items():
+        try:
+            job = json.loads((Path(job_folder) / "job.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if job.get("stage") not in TERMINAL and job.get("reference") == ref:
+            refs.append(Path(ref))
+    return refs
+
+
+def owner(path, refs):
+    """The reference that contains path, or None."""
+    if not path:
+        return None
+    p = Path(os.path.expanduser(str(path)))
+    if not p.is_absolute():
+        return None
+    p = Path(os.path.realpath(p))
+    return next((r for r in refs if p == r or r in p.parents), None)
+
+
+def glob_root(pattern):
+    """The literal folder an absolute glob pattern starts from."""
+    parts = []
+    for part in Path(pattern).parts:
+        if any(c in part for c in "*?[{"):
+            break
+        parts.append(part)
+    return str(Path(*parts)) if parts else None
+
+
+def bash(command, refs):
+    named = [r for r in refs if re.search(re.escape(str(r)) + r"(?=/|\s|$|['\"])", command)]
+    if not named:
+        return
+    why = (f"{named[0]} is a factory job's reference project: read it with Read, Grep, Glob or "
+           f"`git -C {named[0]} log|show|grep …` (one command, no pipes); it is never changed")
+    if SHELL_META.search(command):
+        decide("deny", why)
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        decide("deny", why)
+    if len(tokens) < 4 or tokens[0] != "git" or tokens[1] != "-C" or tokens[3] not in GIT_READ:
+        decide("deny", why)
+    ref = owner(tokens[2], refs)
+    rest = tokens[4:]
+    if not ref or any(t == u or t.startswith(u + "=") or (u == "-O" and t.startswith("-O"))
+                      for t in rest for u in GIT_UNSAFE):
+        decide("deny", why)
+    safe = ["git", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "diff.external=",
+            "--no-pager", "-C", tokens[2], tokens[3]]
+    if tokens[3] in {"log", "show"}:
+        safe += ["--no-ext-diff", "--no-textconv"]
+    decide("allow", f"read-only git in the job's reference project {ref}",
+           {"command": shlex.join(safe + rest)})
+
+
+def main():
+    try:
+        event = json.loads(sys.stdin.read())
+    except ValueError:
+        return
+    tool, args = event.get("tool_name"), event.get("tool_input") or {}
+    refs = active_refs()
+    if not refs:
+        return
+    if tool in READ:
+        path = args.get("file_path") or args.get("path")
+        if tool == "Glob" and not path and str(args.get("pattern", "")).startswith("/"):
+            path = glob_root(args["pattern"])
+        ref = owner(path, refs)
+        if ref:
+            decide("allow", f"read-only access to the job's reference project {ref}")
+    elif tool in WRITE:
+        ref = owner(args.get("file_path") or args.get("notebook_path"), refs)
+        if ref:
+            decide("deny", f"{ref} is a factory job's reference project: read it, never change it")
+    elif tool == "Bash":
+        bash(str(args.get("command", "")), refs)
+
+
+if __name__ == "__main__":
+    main()

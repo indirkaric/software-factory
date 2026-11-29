@@ -12,8 +12,11 @@ Usage:
                                  jobs another session holds show as `busy`
   job create <issue> [--task <root job folder>] [--ref <project path>|none]
                                  new job for an open issue (labels it `factory`); prints the job id.
-                                 --ref: a local project agents read as an example (default:
-                                 config.json "reference"; none = no reference)
+                                 --ref: a local project agents read as an example (wins over a
+                                 `Reference: <path>` line in the issue, which wins over config.json
+                                 "reference"; none = no reference). An issue's path is untrusted: it
+                                 must be a git project under config.json reference_roots (default:
+                                 this repo's parent folder)
   job claim <job> <owner>        this session works on the job now (a lease; refused while another holds it)
   job advance <job> <stage>      move a job to <stage>, or refuse (build → gate opens the draft PR)
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
@@ -22,7 +25,10 @@ Usage:
                                  (a new round)
   job approve <job>              needs-human → merging: you approve what the factory escalated
                                  (optional note on stdin), then `job merge` runs
-  job ref <job> <path>|none      set or drop the job's reference project
+  job ref <job> <path>|none      set or drop the job's reference project (the operator's choice).
+                                 While a job with a reference runs, its agents may read that folder
+                                 (ref-hook, reference-grants.json) and never change it; spec → build
+                                 is refused until spec.md's `reference` files are all copied
   job refresh <job>              re-read the issue into issue.md, fast-forward the main checkout
                                  (before every intake spawn)
   job reserve <job> changeset    the job's Liquibase changeset number (reserved once, never shared)
@@ -208,6 +214,7 @@ def save(job):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(job, indent=2) + "\n")
     tmp.replace(path)
+    update_grant(job)
 
 
 def peek(job_id):
@@ -301,7 +308,10 @@ def fetch_issue(number):
 
 
 def write_issue_md(job):
+    """issue.md from the issue and its trusted comments; a `Reference: <path>` in them sets the
+    job's reference project (the caller saves the job)."""
     issue = fetch_issue(job["issue"])
+    ref_note = apply_issue_reference(job, issue)
     author = issue["author"]["login"]
     trusted = {author, operator()}
     lines = [
@@ -324,6 +334,13 @@ def write_issue_md(job):
             who = "factory" if c["body"].startswith(MARKER) else f"@{c['author']['login']}"
             body = c["body"].removeprefix(MARKER)
             lines += ["", f"### {who}, {c['createdAt']}", "", quote(body)]
+    if job.get("reference") or ref_note:
+        lines += ["", "## Reference project", ""]
+        if job.get("reference"):
+            lines.append(f"`{job['reference']}` (from {'the issue' if job.get('reference_source') == 'issue' else 'the operator'}),"
+                         " read-only, for the job's whole run: your prompt's `Reference:` line.")
+        if ref_note:
+            lines.append(ref_note)
     (job_dir(job["id"]) / "issue.md").write_text("\n".join(lines) + "\n")
     return issue
 
@@ -784,21 +801,128 @@ def refresh_main():
               f"changes?); agents may read stale code: {(ff.stderr or ff.stdout).strip()[:200]}", file=sys.stderr)
 
 
+REF_LINE = re.compile(r"\breference`?\s+`?(/[^\s`]+)")
+
+
+def reference_paths(text):
+    """Absolute paths of spec.md's `reference <path> (flow|rules|shape) — …` lines. A path ends
+    at a space or backtick; punctuation right after it (`Foo.java:`, `Foo.java,`) is not part of it."""
+    return [m.group(1).rstrip(":;,.)]}'\"") for m in REF_LINE.finditer(text)]
+
+
 def copy_reference(job):
-    """Copy the reference files spec.md names (`reference <absolute path> — …`) into
-    <job folder>/reference/, inside the repo, where every agent may read them."""
+    """Copy the reference files spec.md names into <job folder>/reference/, inside the repo,
+    where every agent may read them. Returns (copied, problems)."""
     d = job_dir(job["id"])
     if not job.get("reference") or not (d / "spec.md").exists():
-        return
+        return [], []
     root = Path(job["reference"])
-    for m in re.finditer(r"\breference`?\s+`?(/[^\s`]+)", (d / "spec.md").read_text()):
-        src = Path(m.group(1)).resolve()
+    copied, problems = [], []
+    for path in dict.fromkeys(reference_paths((d / "spec.md").read_text())):
+        src = Path(path).resolve()
         if root not in src.parents or not src.is_file():
-            print(f"job: spec.md names {src}, not a file under the reference {root}; not copied", file=sys.stderr)
+            problems.append(f"spec.md names {path}, not a file under the reference {root}")
             continue
         dst = d / "reference" / src.relative_to(root)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+        copied.append(str(src.relative_to(root)))
+    for p in problems:
+        print(f"job: {p}; not copied", file=sys.stderr)
+    return copied, problems
+
+
+# ---- Reference project named in the issue ---------------------------------
+
+# `Reference: <path>` or `Koristi referentni projekat <path>` (also `Use reference project <path>`).
+ISSUE_REF = re.compile(r"^\s*(?:[-*]\s*)?\**(?:reference(?: project)?|referentni projekat)\**\s*:\**\s*`?([^\s`]+)"
+                       r"|\b(?:koristi|use)(?: the)? (?:referentni projekat|reference project)\s*:?\s*`?([^\s`]+)",
+                       re.I | re.M)
+SAFE_PATH = re.compile(r"^~?[A-Za-z0-9_./@+-]+$")
+
+
+def reference_roots():
+    """Folders a reference named in an issue may live under (config.json `reference_roots`,
+    default: the folder this service sits in, i.e. its sibling projects)."""
+    return [Path(r).expanduser().resolve() for r in CONFIG.get("reference_roots") or [str(REPO.parent)]]
+
+
+def issue_reference(issue, trusted):
+    """The last reference path the issue body or a trusted (author, operator) comment names, or None."""
+    texts = [issue.get("body") or ""] + [c["body"] for c in issue.get("comments", [])
+                                         if c["author"]["login"] in trusted and not c["body"].startswith(MARKER)]
+    found = None
+    for text in texts:
+        for m in ISSUE_REF.finditer(text):
+            found = (m.group(1) or m.group(2)).rstrip(":;,.)]}'\"")
+    return found
+
+
+def untrusted_reference(path):
+    """Check a reference path that came from the issue (untrusted data). Returns (resolved, why-not)."""
+    if not SAFE_PATH.match(path) or ".." in Path(path).parts:
+        return None, "the path has characters or `..` the factory doesn't accept"
+    if not path.startswith(("/", "~")):
+        return None, "the path is not absolute"
+    ref = Path(path).expanduser().resolve()  # symlinks resolved: the check is on the real folder
+    roots = reference_roots()
+    if not any(r in ref.parents for r in roots):
+        return None, f"it is not inside {', '.join(map(str, roots))} (config.json reference_roots)"
+    repo = REPO.resolve()
+    if ref == repo or repo in ref.parents or ref in repo.parents:
+        return None, "it is this repo, inside it, or a folder containing it"
+    if not ref.is_dir() or not (ref / ".git").exists():
+        return None, "it is not a git project folder"
+    if not os.access(ref, os.R_OK | os.X_OK):
+        return None, "it isn't readable by this user"
+    return str(ref), None
+
+
+def apply_issue_reference(job, issue):
+    """A `Reference: <path>` in the issue sets the job's reference, unless the operator chose one
+    (`--ref`, `job ref`): that wins. Returns a note for issue.md when the path was refused."""
+    if job.get("reference_source") == "operator":
+        return None
+    author = issue["author"]["login"]
+    path = issue_reference(issue, {author, operator()})
+    if not path:
+        return None
+    ref, why = untrusted_reference(path)
+    if why:
+        print(f"job: {job['id']}: the issue names the reference {path!r}; ignored: {why}", file=sys.stderr)
+        return f"The issue names the reference project `{path}`; the factory ignored it: {why}."
+    job["reference"], job["reference_source"] = ref, "issue"
+    return None
+
+
+# ---- Read access to the reference project ---------------------------------
+
+REF_GRANTS = Path(os.environ.get("SF_CONF", Path.home() / ".config/software-factory")) / "reference-grants.json"
+
+
+def update_grant(job):
+    """While a job with a reference runs, list <job folder> → reference in reference-grants.json:
+    the agents' ref-hook allows reading that folder (Read, Grep, Glob, git log/show/grep) and
+    refuses any change to it. A finished job's entry goes away (the hook also checks job.json)."""
+    key = str(job_dir(job["id"]).resolve())
+    want = job.get("reference") if job["stage"] not in TERMINAL else None
+    try:
+        REF_GRANTS.parent.mkdir(parents=True, exist_ok=True)
+        with open(REF_GRANTS.with_suffix(".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            grants = json.loads(REF_GRANTS.read_text()) if REF_GRANTS.exists() else {}
+            if grants.get(key) == want or (want is None and key not in grants):
+                return
+            if want:
+                grants[key] = want
+            else:
+                grants.pop(key, None)
+            tmp = REF_GRANTS.with_suffix(".tmp")
+            tmp.write_text(json.dumps(grants, indent=2) + "\n")
+            tmp.replace(REF_GRANTS)
+    except (OSError, ValueError) as e:
+        print(f"job: couldn't update {REF_GRANTS}: {e}; agents may be asked before reading the reference",
+              file=sys.stderr)
 
 
 BUSY = {"build", "gate", "review", "verify", "approve", "merging"}
@@ -933,6 +1057,12 @@ def advance(job, stage, how=None):
             require(not missing, f"the spec needs changes in {', '.join(missing)}: ask the user; all yes: "
                                  f"`job link {job['id']} <service>` for each, with its line on stdin; any no: "
                                  f"`job advance {job['id']} needs-human`\n" + "\n".join(lines))
+            if job.get("reference"):
+                copied, problems = copy_reference(job)
+                require(copied and not problems,
+                        f"the job has the reference {job['reference']} but "
+                        + ("; ".join(problems) if problems else "spec.md has no `reference <absolute path>` line")
+                        + ": the builder would work without it. Respawn sf-spec-writer with this refusal.")
             job["requires"] = spec_requires(d / "spec.md")
             clash = table_clash(job)
             require(not clash, "WAIT: " + "; ".join(f"{j} is changing {', '.join(t)}" for j, t in clash.items())
@@ -1114,13 +1244,12 @@ def reference_dir(path):
 def cmd_ref(job, path):
     """Set or drop a job's reference project mid-run."""
     require(job["stage"] not in TERMINAL, f"{job['id']} is {job['stage']}")
-    job["reference"] = reference_dir(path)
-    copy_reference(job)
+    job["reference"], job["reference_source"] = reference_dir(path), "operator"
+    copied, problems = copy_reference(job)
     save(job)
-    copied = len([p for p in (job_dir(job["id"]) / "reference").rglob("*") if p.is_file()]) \
-        if (job_dir(job["id"]) / "reference").exists() else 0
     print(f"{job['id']}: reference {job['reference'] or 'none'}"
-          + (f"; {copied} file(s) from spec.md in reference/" if copied else ""))
+          + (f"; {len(copied)} file(s) from spec.md in reference/" if copied else "")
+          + (f"; {len(problems)} spec.md reference line(s) don't name a file in it" if problems else ""))
 
 
 def cmd_refresh(job):
@@ -1128,7 +1257,8 @@ def cmd_refresh(job):
     before every intake spawn, so a respawned intake sees the latest answers."""
     refresh_main()
     write_issue_md(job)
-    print(f"{job['id']}: issue.md refreshed")
+    save(job)
+    print(f"{job['id']}: issue.md refreshed" + (f"; reference {job['reference']}" if job.get("reference") else ""))
 
 
 def changeset_numbers(tree_files):
@@ -1163,6 +1293,7 @@ def cmd_reserve(job, what):
 
 
 def cmd_create(number, task=None, reference=None):
+    source = "operator" if reference is not None else ("config" if CONFIG.get("reference") else None)
     reference = reference_dir(reference if reference is not None else CONFIG.get("reference"))
     refresh_main()  # intake reads the main checkout
     JOBS.mkdir(parents=True, exist_ok=True)
@@ -1192,9 +1323,9 @@ def cmd_create(number, task=None, reference=None):
         "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
         "intake": None, "agents": None, "gate": None, "reviews": {},
         "cost_usd": 0.0, "started": now(), "ended": None, "claim": None,
-        "task": task, "reference": reference,
+        "task": task, "reference": reference, "reference_source": source,
     }
-    write_issue_md(job)
+    write_issue_md(job)  # a `Reference:` in the issue beats config.json, not --ref
     save(job)
     print(job_id)
 

@@ -69,12 +69,17 @@ piše, pa `update` uvijek prođe. Linux ili WSL (macOS nije testiran).
 /software-factory stats                 first-pass, runde, ko vraća jobove, trend
 ```
 
-**Referentni projekat** (opcionalno): `--ref <putanja>` je lokalni projekat koji agenti čitaju
-kao primjer (domenska logika, oblik koda), nikad ga ne mijenjaju. Kod `new … --ref` važi za
-svaki job tog servisa; kod `run <n> --ref` (ili kad ga navedeš u zahtjevu za feature) za taj
-job; `--ref none` ga isključi. Spec writer izabere relevantne fajlove i upiše ih kao
-`reference` linije; builder čita samo njih. CLAUDE.md, skillovi i skeleton i dalje imaju
-prednost, a imena, paketi, headeri i URL-ovi se nikad ne kopiraju.
+**Referentni projekat** (opcionalno): lokalni projekat u kojem je posao već urađen; svi agenti
+joba (intake, spec writer, builder, revieweri, verifier, approver) ga smiju čitati, nikad mijenjati.
+Zadaješ ga s `--ref <putanja>` (`new … --ref`: za svaki job servisa; `run <n> --ref`: za taj job;
+`--ref none`: bez njega) ili u samom issue-u: `Reference: <putanja>` ili `Koristi referentni
+projekat <putanja>` u tekstu ili autorovim komentarima. `--ref` ima prednost. Putanja iz issue-a je
+nepouzdan podatak: mora biti git projekat unutar `reference_roots` iz `factory/config.json`
+(default: folder u kojem je servis), a ne sam servis. Spec writer citira fajlove kao `reference
+<putanja> (flow|rules|shape)` i svaki korak toka i pravilo veže za kriterij prihvatanja ili
+obrazloženo izuzeće; revieweri i approver provjeravaju diff prema tome. Build ne kreće dok se svi
+citirani fajlovi ne kopiraju. Pravo čitanja daje `ref-hook` agenata, samo dok job traje. Imena,
+paketi, headeri i URL-ovi se nikad ne kopiraju.
 
 Možeš otvoriti više Claude Code sesija u istom repou i u svakoj raditi drugi tiket: svaki job
 ima svoj git worktree i granu, a sesija "zauzme" job prije nego što radi na njemu.
