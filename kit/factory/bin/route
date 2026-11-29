@@ -5,8 +5,10 @@
 Usage: route <job-id>
 
 Reads `risk` and `surfaces` from intake.md (through job.json), looks them up in
-config.json's `routing` and `surface_reviewers` tables, and records the result
-in job.json with `job agents`. Prints the agent set.
+config.json's `routing` and `surface_reviewers` tables (reviewers) and
+`agent_models` (spec-writer, builder, approver: a cheaper model by risk; absent =
+the agent's own model), and records the result in job.json with `job agents`.
+Prints the agent set.
 """
 
 import json
@@ -41,11 +43,16 @@ def main(argv):
         if extra is None:
             die(f"surface {surface!r} isn't in config.json surface_reviewers ({', '.join(CONFIG['surface_reviewers'])})")
         reviewers.update(extra)
-    agents = {"reviewers": reviewers}
+    models = dict((CONFIG.get("agent_models") or {}).get(intake["risk"]) or {})
+    unknown = set(models) - {"spec-writer", "builder", "approver"}
+    if unknown:
+        die(f"config.json agent_models names {', '.join(sorted(unknown))}; only spec-writer, builder, approver")
+    agents = {"reviewers": reviewers, "models": models}
     res = subprocess.run([job_bin, "agents", job_id, json.dumps(agents)], capture_output=True, text=True)
     if res.returncode != 0:
         die(res.stderr.strip())
-    print(f"{job_id}: reviewers " + ", ".join(f"{k} {v}" for k, v in reviewers.items()))
+    print(f"{job_id}: reviewers " + ", ".join(f"{k} {v}" for k, v in reviewers.items())
+          + ("; " + ", ".join(f"{k} {v}" for k, v in models.items()) if models else ""))
 
 
 if __name__ == "__main__":

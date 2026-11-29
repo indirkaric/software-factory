@@ -22,6 +22,15 @@
       "code": "sonnet"
     }
   },
+  "agent_models": {
+    "low": {
+      "spec-writer": "sonnet",
+      "approver": "sonnet"
+    },
+    "medium": {
+      "approver": "sonnet"
+    }
+  },
   "surface_reviewers": {
     "api": {
       "api": "sonnet"

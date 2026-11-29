@@ -33,7 +33,7 @@ refuses, another session owns that job: leave it alone, say so in one line.
 
 ```
 intake (opus)        ACCEPT | NEEDS-INFO | REJECT, posted on the issue; risk + surfaces
-route (script)       reviewers + models from config.json
+route (script)       reviewers + models from config.json (agent_models: cheaper models by risk)
 spec-writer (opus)   spec.md: files to touch, acceptance criteria, Local check requests
 builder (opus)       code + unit tests (mandatory) in .worktrees/<id>, pushes factory/<id>
 gate (script)        checks.sh = mvn -o clean verify + a test per added class; PASS opens the PR
@@ -57,8 +57,8 @@ build.md's `## Blocked`).
 
 ## Spawning agents
 
-Agent tool, in the background, `subagent_type` = the agent name (`sf-…`); `model` from `job.json` `agents`
-for reviewers only. Each replies with one line. Don't poll: end the turn with a one-line status.
+Agent tool, in the background, `subagent_type` = the agent name (`sf-…`); `model`: reviewers from `job.json`
+`agents.reviewers`, spec-writer/builder/approver from `agents.models` if listed. Each replies with one line. Don't poll: end the turn with a one-line status.
 Spawn independent agents (different jobs, a round's reviewers) at once.
 
 Every job prompt starts with this header, from `job.json`:
