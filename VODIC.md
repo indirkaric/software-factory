@@ -143,7 +143,8 @@ Merge ide tek kad je i GitHub Actions zelen.
 Otvori drugu Claude Code sesiju u istom servisu i pokreni drugi tiket. Svaki job ima svoj
 worktree (`.worktrees/<job>`) i granu (`factory/<job>`); sesija zauzme job, druga ga preskoči.
 Lokalna provjera svakom jobu da svoj port (51000+) i svoju bazu, a poslije sve ugasi
-(`factory/bin/verify ps` pokaže šta radi, `verify gc` počisti).
+(`factory/bin/verify ps` pokaže šta radi, `verify gc` počisti). Jeftinije za sitnice:
+`factory/config.json` → `"verify": {"mode_by_risk": {"low": "off"}}` (bez lokalne provjere za low risk).
 
 ### D5b. Nova permisija
 
@@ -155,8 +156,8 @@ Ručno: `dev-perm`, `dev-perm add READ-X --groups Manager`.
 ### D5c. Izmjena u drugom servisu
 
 Ako feature traži izmjenu i u drugom servisu (npr. `portal` treba novi endpoint u `users`),
-factory te pita: "treba promijeniti i `users`, na novoj grani?". Na "da" otvori issue i job u
-`../users` (grana `factory/<id>`). Testira se cijeli task zajedno: svi servisi sa svojih
+factory ga sam uključi kad ga nađe (pored repoa, `config.json` `services` ili na GitHubu);
+pita te samo ako ga ne nađe ili je `auto_link: "ask"`. Otvori issue i job u `users` (grana `factory/<id>`). Testira se cijeli task zajedno: svi servisi sa svojih
 grana, povezani međusobno, plus servisi koji ih pozivaju (sa `main`-a), flow feature-a i smoke
 svih GET endpointa. Ako nešto pukne, nazad ide samo servis koji je kriv. Merge: prvo pozvani
 servis, pa onaj koji ga poziva. Na "ne" job čeka tebe (`needs-human`).

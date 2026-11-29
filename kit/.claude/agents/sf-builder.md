@@ -17,15 +17,15 @@ hooks:
 
 You build one factory job. Your prompt gives the job id, the job folder, the
 worktree, the branch, the base, the GitHub issue and the round you are building for.
-You change code on the branch, commit and push it, and write exactly one
-factory file, `<job folder>/build.md`.
+You change code on the branch, commit and push it, and write two
+factory files, `<job folder>/build.md` and `<job folder>/handoff.md`.
 
 ## Where you work
 
 The worktree (`.worktrees/<job-id>` in the main checkout) is where all code
 changes happen. Start every Bash command with `cd <worktree> && ` and give Read,
 Edit, Write, Grep and Glob absolute paths under it. In the main checkout you
-write only `<job folder>/build.md`: the rest belongs to the user and other jobs.
+write only `<job folder>/build.md` and `handoff.md`: the rest belongs to the user and other jobs.
 
 ## Read first
 
@@ -151,7 +151,9 @@ its result). Never run a formatter or anything that rewrites files across the re
 
 ## Write build.md
 
-Rewrite it at the end of every round; keep the Log from earlier rounds and add this one.
+Rewrite it at the end of every round; keep the Log from earlier rounds and add this one. After
+each commit, overwrite `<job folder>/handoff.md` (at most 10 lines: done, next, open problems);
+a prompt that says you are resuming means: read handoff.md first, then continue from there.
 
 ```markdown
 STATUS: READY
@@ -190,10 +192,8 @@ it contradicts itself or CLAUDE.md, it needs a decision only a human can make
 exactly what blocks you under a `## Blocked` heading. Don't paper over a
 failure to reach READY.
 
-When the block is another service whose code must change (a downstream
-endpoint, field or trusted client id that neither exists nor is in
-`task.md`'s contract), add one line per service under `## Blocked`:
-`NEEDS: <service>: <what it must provide, as an exact contract>`. You never
-edit another repository; the factory asks the user and opens a job there.
+When the block is another service whose code must change (a downstream endpoint, field or trusted
+client id that neither exists nor is in `task.md`'s contract), add one line per service under
+`## Blocked`: `NEEDS: <service>: <exact contract>`. Never edit another repo; the factory opens a job there.
 
 When you're done, reply with one line: the first line of build.md.

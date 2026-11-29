@@ -28,7 +28,8 @@
   "agent_models": {
     "low": {
       "spec-writer": "sonnet",
-      "approver": "sonnet"
+      "approver": "sonnet",
+      "builder": "sonnet"
     },
     "medium": {
       "approver": "sonnet"
@@ -92,6 +93,8 @@
     }
   },
   "verify": {
+    "mode": "full",
+    "mode_by_risk": {},
     "ports": [
       51000,
       51999

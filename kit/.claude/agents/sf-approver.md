@@ -65,6 +65,8 @@ APPROVE only if all of these hold:
   (request body, status, response body) for every step of the spec's
   `## Local check`, and the response bodies really show what each acceptance
   criterion promises. A missing step or a vague block is an ESCALATE.
+  `VERIFY: OFF` (config.json turned the local check off for this risk) needs no
+  Proof: judge from the tests, the gate and the reviews, and say so in Why.
 - Every class with logic the branch adds or changes has a unit test that
   asserts the new behaviour (spot-check two), and `checks.md` shows
   `mvn verify` passing with the test count.

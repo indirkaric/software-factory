@@ -1243,7 +1243,13 @@ def advance(job, stage, how=None):
         verdict = re.sub(r"^VERIFY:\s*", "", first_line(vf) or "")
         require(h.get("COMMIT") == git(job, "rev-parse", "HEAD").stdout.strip(),
                 "verify.md was written for another commit; verify again")
-        if stage == "approve":
+        if stage == "approve" and verdict == "OFF":
+            require(verify_mode(job) == "off", "verify.md says VERIFY: OFF but config.json verify.mode "
+                                               f"is {verify_mode(job)} for this job")
+            if job["pr"]:
+                comment("pr", job["pr"], f"### Factory: no local check\n\nconfig.json `verify.mode` is off for "
+                                         f"risk {(job['intake'] or {}).get('risk')}; gate and reviews passed.")
+        elif stage == "approve":
             require(verdict == "PASS", f"verify.md says VERIFY: {verdict}, not PASS")
             proof = section(vf, "Proof")
             require(proof, "verify.md has no `## Proof` (request and response of every Local check step)")
@@ -2250,7 +2256,8 @@ def link_services(out, job, owner, wanted, why_lines):
     for svc in wanted:
         other, new_id, claude = cmd_link(job, svc, why_lines.get(svc) or f"What {job['id']} needs from {svc}.")
         out.add("TELL", f"#{job['issue']}: {svc} is now part of the task (job {new_id})")
-        subprocess.run([str(other / "factory/bin/job"), "claim", new_id, owner], cwd=other, capture_output=True)
+        if (other / "factory/bin/job").exists():  # attach put it there
+            subprocess.run([str(other / "factory/bin/job"), "claim", new_id, owner], cwd=other, capture_output=True)
         if claude == "missing":
             out.add("CONTEXT", str(other))
         out.add("ALSO", f"{other}/factory/bin/job next {new_id} {owner}")
@@ -2397,7 +2404,7 @@ def step_build(out, job, owner):
     if rec and rec["tries"] >= BUILDER_TRIES:
         return stuck(job, f"The builder replied {rec['tries']} times in round {job['round']} without updating build.md.")
     tries = dispatch(job, key)
-    builder(out, job, build_message(job) + (" You are resuming this round: check the worktree and build.md first."
+    builder(out, job, build_message(job) + (" You are resuming this round: read handoff.md, check the worktree, then continue."
                                             if tries > 1 else ""))
 
 
@@ -2455,7 +2462,23 @@ def task_root(job):
     return Path(root["repo"]), root["job"]
 
 
+def verify_mode(job):
+    """config.json verify.mode_by_risk[risk] or verify.mode: full (the default) or off. A task across
+    services is always checked in full: its services must be seen working together."""
+    v = CONFIG.get("verify") or {}
+    mode = (v.get("mode_by_risk") or {}).get((job.get("intake") or {}).get("risk"), v.get("mode", "full"))
+    return "off" if mode == "off" and not task_root(job) else "full"
+
+
 def step_verify(out, job, owner, state):
+    if verify_mode(job) == "off":
+        head = git(job, "rev-parse", "HEAD").stdout.strip()
+        rd = round_dir(job)
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "verify.md").write_text(f"VERIFY: OFF\nCOMMIT: {head}\n\n## Why\nconfig.json verify.mode is off for "
+                                      f"risk {(job.get('intake') or {}).get('risk')}: no local check.\n")
+        advance(job, "approve")
+        return AGAIN
     root = task_root(job)
     if root and (root[0] != REPO or root[1] != job["id"]):
         out.add("WAIT", f"#{job['issue']} {job['id']}: the task's local check runs from its root")

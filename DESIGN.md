@@ -32,6 +32,7 @@ Pipeline, state machine, gate and routing come from zazencodes' software-factory
 | Orchestration | ~60 rules in SKILL.md | `job next` prints the next action (SPAWN, RUN, ASK…); the skill only executes | predictable, testable, fewer tokens, fewer questions |
 | Other services | cloned next to the repo | `job where`: next to it, config.json `services`, or a cached GitHub clone | services from GitHub or any path |
 | Dependencies | `Depends on: #N` | + `owner/repo#N`, GitHub blocked-by and sub-issues, `sf-planner` for a batch | issues run in the right order without asking |
+| Cheap path | every job checked locally, builder on Opus | `verify.mode_by_risk` (`off` for a task of one), builder on Sonnet for low risk, `handoff.md` for a resumed builder | fewer tokens on small issues |
 | Stale dev services | the user ran `dev-rebuild` | `verify preflight` rebuilds from origin/<base> (`verify.auto_rebuild`) | no waiting on the user |
 | `run <n>` | issue had to carry the label | the label is added | the operator chose the issue |
 | Gate | builds every time | reuses the builder hook's run on the same commit | one `mvn verify` per round |

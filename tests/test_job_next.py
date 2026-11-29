@@ -46,7 +46,7 @@ class IntakeToBuild(NextCase):
         self.write(job, "spec.md", "# Spec\n\n## Other services\nnone\n")
         out = self.next()
         self.assertEqual(self.saved(job)["stage"], "build")
-        self.assertEqual(self.lines(out, "BUILDER"), ["builder-001-thing"])
+        self.assertEqual(self.lines(out, "BUILDER"), ["builder-001-thing model=sonnet"])  # low risk
         self.assertTrue(self.lines(out, "PROMPT")[0].endswith("Build round 1."))
 
     def test_another_sessions_job_is_busy(self):
@@ -117,6 +117,75 @@ class BuildToVerify(NextCase):
         out = self.next()
         self.assertEqual(self.saved(job)["round"], 2)
         self.assertIn("The gate failed", self.lines(out, "PROMPT")[0])
+
+
+class VerifyAndTasks(NextCase):
+    def test_verify_off_for_low_risk_goes_to_the_approver(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        job["intake"] = {"risk": "low", "surfaces": []}
+        self.job.save(job)
+        self.write(job, "intake.md", "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\nok\n")
+        cfg = {**self.job.CONFIG, "verify": {"mode": "full", "mode_by_risk": {"low": "off"}}}
+        with mock.patch.object(self.job, "CONFIG", cfg):
+            out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "approve")
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-approver"])
+        self.assertEqual(self.job.first_line(self.job.round_dir(job) / "verify.md"), "VERIFY: OFF")
+
+    def test_verify_off_never_applies_to_a_task_across_services(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        job["intake"] = {"risk": "low"}
+        with mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])):
+            self.assertEqual(self.job.verify_mode(job), "full")
+
+    def test_a_found_service_is_linked_without_asking(self):
+        job = self.new_job(stage="spec", round_=0)
+        self.write(job, "spec.md", "# Spec\n\n## Other services\n- billing: GET /invoices/{id}\n")
+        other = self.tmp / "billing"
+        other.mkdir()
+        linked = []
+
+        def link(j, svc, what):
+            linked.append((svc, what))
+            j["task"] = str(self.job.job_dir(j["id"]))
+            tdir = self.job.job_dir(j["id"])
+            (tdir / "task.json").write_text(__import__("json").dumps({"members": [
+                {"service": "billing", "repo": str(other), "job": "001-x"},
+                {"service": "service", "repo": str(self.repo), "job": j["id"]}]}))
+            return other, "001-x", "missing"
+        with mock.patch.object(services, "locate", return_value=other), \
+                mock.patch.object(self.job, "cmd_link", side_effect=link), \
+                mock.patch.object(self.job, "task_members", side_effect=lambda j: (
+                    [("billing", other, {"stage": "spec"})] if linked else []) + [("service", self.repo, j)]):
+            out = self.next()
+        self.assertEqual(linked, [("billing", "billing: GET /invoices/{id}")])
+        self.assertEqual(self.lines(out, "ALSO"), [f"{other}/factory/bin/job next 001-x s1"])
+        self.assertEqual(self.lines(out, "CONTEXT"), [str(other)])
+        self.assertEqual(self.lines(out, "ASK"), [])
+
+    def test_a_linked_job_in_verify_hands_over_to_the_root(self):
+        job = self.new_job(stage="verify", round_=1)
+        with mock.patch.object(self.job, "task_root", return_value=(self.tmp / "root", "009-root")):
+            out = self.next()
+        self.assertIn("runs from its root", out)
+        self.assertEqual(self.lines(out, "ALSO"), [f"{self.tmp / 'root'}/factory/bin/job next 009-root s1"])
+
+
+class Cli(NextCase):
+    def test_the_installed_script_runs_job_next(self):
+        import shutil
+        import subprocess
+        dest = self.repo / "factory"
+        shutil.copytree(ROOT / "kit/factory/bin", dest / "bin", dirs_exist_ok=True)
+        shutil.copy(ROOT / "kit/factory/config.json", dest / "config.json")
+        self.new_job(stage="intake", round_=0)
+        res = subprocess.run([str(dest / "bin/job"), "next", "001-thing", "s1"], cwd=self.repo,
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("SPAWN sf-intake", res.stdout)
+        res = subprocess.run([str(dest / "bin/job"), "where", "nope"], cwd=self.repo, capture_output=True,
+                             text=True, env={**os.environ, "SF_REPO_CACHE": str(self.tmp / "cache")})
+        self.assertEqual(res.returncode, 1)
 
 
 class Queue(NextCase):
