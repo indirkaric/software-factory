@@ -787,18 +787,47 @@ def preflight(job_id=None):
     return res.returncode == 0, lines or [(res.stderr or res.stdout).strip()]
 
 
-def refresh_main():
-    """Fast-forward the main checkout to origin/<base>: intake and the spec writer read it."""
-    run(["git", "fetch", "origin", BASE], retry=True)
-    branch = run(["git", "branch", "--show-current"]).stdout.strip()
-    if branch != BASE:
-        print(f"job: the main checkout is on {branch or 'a detached HEAD'}, not {BASE}; "
-              "agents read it as it is", file=sys.stderr)
+def refresh_main(repo=None, base=None, label=""):
+    """Fast-forward a main checkout (this service's by default) to origin/<base>: intake and the
+    spec writer read it, and after a merge the operator and the other services' builds do. A
+    checkout on another branch, with local commits or in the way of the update gets a one-line
+    warning and stays as it is; untracked files are never touched. A failed fetch raises."""
+    repo, base = repo or REPO, base or BASE
+    where = f"{label}'s main checkout" if label else "the main checkout"
+    run(["git", "fetch", "origin", base], cwd=repo, retry=True)
+    branch = run(["git", "branch", "--show-current"], cwd=repo).stdout.strip()
+    if branch != base:
+        print(f"job: {where} is on {branch or 'a detached HEAD'}, not {base}; left as it is", file=sys.stderr)
         return
-    ff = run(["git", "merge", "--ff-only", f"origin/{BASE}"], check=False)
+    ff = run(["git", "merge", "--ff-only", f"origin/{base}"], cwd=repo, check=False)
     if ff.returncode != 0:
-        print(f"job: couldn't fast-forward the main checkout to origin/{BASE} (local commits or "
-              f"changes?); agents may read stale code: {(ff.stderr or ff.stdout).strip()[:200]}", file=sys.stderr)
+        why = " ".join((ff.stderr or ff.stdout).split())[:200]
+        print(f"job: couldn't fast-forward {where} to origin/{base} (local commits or changes?); "
+              f"it may be stale: {why}", file=sys.stderr)
+
+
+def refresh_after_merge(job):
+    """After a job merges: fast-forward this service's main checkout and, once the whole task
+    is merged, every linked service's too (each to its own base). Only ever warns: the merge
+    is done whatever happens here."""
+    targets = [(REPO, BASE, "")]
+    try:
+        members = task_members(job)
+        if len(members) > 1 and all(j["stage"] == "merged" for _, _, j in members):
+            for svc, repo, _ in members:
+                if repo != REPO:
+                    cfg = repo / "factory/config.json"
+                    base = json.loads(cfg.read_text()).get("base_branch", BASE) if cfg.exists() else BASE
+                    targets.append((repo, base, svc))
+    except (OSError, ValueError) as e:
+        print(f"job: couldn't read the task's services to fast-forward them: {e}", file=sys.stderr)
+    for repo, base, label in targets:
+        try:
+            refresh_main(repo, base, label)
+        except Exception as e:  # noqa: BLE001 - a merged job stays merged
+            where = f"{label}'s main checkout" if label else "the main checkout"
+            print(f"job: couldn't update {where}: {str(e).splitlines()[0][:200] if str(e) else e!r}",
+                  file=sys.stderr)
 
 
 REF_LINE = re.compile(r"\breference`?\s+`?(/[^\s`]+)")
@@ -1458,6 +1487,7 @@ def cmd_merge(job):
         die(f"{job['id']} is in {job['stage']}, not approve or merging")
     if job["pr"] and pr_state(job) == "MERGED":
         save(advance(sync(job), "merged"))
+        refresh_after_merge(job)
         print(f"{job['id']}: merged PR #{job['pr']}")
         return
 
@@ -1522,6 +1552,7 @@ def cmd_merge(job):
     pub = subprocess.run([str(BIN / "verify"), job["id"], "publish"], capture_output=True, text=True)
     print((pub.stdout or pub.stderr).strip().splitlines()[-1] if (pub.stdout or pub.stderr).strip() else "")
     save(advance(sync(job), "merged"))
+    refresh_after_merge(job)
     print(f"{job['id']}: merged PR #{job['pr']}")
 
 
