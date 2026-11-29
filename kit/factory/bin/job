@@ -148,10 +148,12 @@ TRANSIENT = re.compile(r"HTTP 5\d\d|returned error: 5\d\d|Something went wrong|B
 RETRY_WAITS = [int(w) for w in os.environ.get("FACTORY_RETRY_WAITS", "10,20,40,60,60").split(",")]
 
 
-def run(cmd, cwd=REPO, check=True, retry=False):
+def run(cmd, cwd=None, check=True, retry=False):
     """Run a command. With retry, a transient failure is tried again (5 times, 10-60 s apart)
-    and, if it never clears, raises Transient (with check) instead of Refused."""
+    and, if it never clears, raises Transient (with check) instead of Refused. cwd defaults
+    to the main checkout (read at call time)."""
     import time
+    cwd = cwd or REPO
     for wait in [*RETRY_WAITS, None] if retry else [None]:
         res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
         out = (res.stderr or res.stdout).strip()
@@ -169,7 +171,7 @@ def run(cmd, cwd=REPO, check=True, retry=False):
     return res
 
 
-def gh(*args, cwd=REPO, check=True):
+def gh(*args, cwd=None, check=True):
     return run(["gh", *args], cwd=cwd, check=check, retry=True).stdout
 
 
