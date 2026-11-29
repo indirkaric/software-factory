@@ -132,7 +132,7 @@ software-factory update
 | Symptom | Fix |
 |---|---|
 | `could not create ... Administration: write` | new token (A2), `software-factory setup`, answer `n` |
-| `VERIFY: SKIP` | the environment lacks something (its `NEEDS:` lines): `dev-up`, or `dev-rebuild <service>` for a stale container; then `/software-factory` → `job reverify` (same commit, no new round) |
+| `VERIFY: SKIP` | the environment lacks something (its `NEEDS:` lines): `dev-up` (the factory rebuilds a stale or stopped service by itself); then `/software-factory` → `job reverify` (same commit, no new round) |
 | the gate fails "offline" | start the session with `FACTORY_MVN_ONLINE=1 claude` |
 | port already in use | stop the other stack or change the port in `docker-compose.override.yml` |
 | token about to expire | `software-factory doctor` warns 14 days ahead |

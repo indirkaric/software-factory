@@ -1,11 +1,14 @@
 {
-  "concurrency": 2,
+  "concurrency": 3,
   "max_rounds": 3,
   "base_branch": "main",
   "merge_method": "squash",
   "auto_merge": true,
   "ci_wait_minutes": 30,
-  "lease_minutes": 120,
+  "lease_minutes": 45,
+  "activity_minutes": 15,
+  "auto_link": "known",
+  "services": {},
   "labels": {
     "queue": "factory",
     "needs_info": "factory:needs-info",
@@ -100,6 +103,7 @@
       "aws"
     ],
     "realm": "factory",
-    "client_id": "factory-app"
+    "client_id": "factory-app",
+    "auto_rebuild": true
   }
 }

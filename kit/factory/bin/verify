@@ -28,8 +28,9 @@ repo's platform.md (`UP: BLOCKED`, exit 3, when platform.md lacks it). A job who
 `REQUIRES: <service> <commit> [GET <path>]` lines (job.json `requires`) needs that service's
 container to run an image labeled org.opencontainers.image.revision with the commit and not
 older than the service's origin/<base>, and, with a GET, the service to answer it as this
-service's service-communication-id with anything but 401/403 (`dev-rebuild <service>` in the
-development repo, or a trusted-caller change there); else `up` stops with PREFLIGHT: BLOCKED (exit 3). The report is
+service's service-communication-id with anything but 401/403. A stale or stopped container is
+rebuilt from a clean checkout of origin/<base> first (verify.auto_rebuild, default on); a
+trusted-caller problem needs a change in that service; else `up` stops with PREFLIGHT: BLOCKED (exit 3). The report is
 <root job>/round-<N>/verify-attempt-<k>.md; `gc` also reports service containers that run an
 image older than their base branch (STALE lines; it never touches them). Services next to this repo whose application.yaml calls a changed service
 (`client: <service>:`) also run, from origin/<their base branch>, so the check sees
@@ -61,6 +62,9 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import services  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 FACTORY = REPO / "factory"
 CONFIG = json.loads((FACTORY / "config.json").read_text())
@@ -72,6 +76,7 @@ PG = VCFG.get("postgres", {"user": "postgres", "password": "postgres"})
 MONGO = VCFG.get("mongo", {"service": "mongodb", "user": "root", "password": "root"})
 PORTS = VCFG.get("ports", [51000, 51999])
 MAX_MINUTES = VCFG.get("max_minutes", 45)
+AUTO_REBUILD = VCFG.get("auto_rebuild", True)
 INFRA = VCFG.get("infra", ["db", "auth", "aws"])
 RUN = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "software-factory" / "run"
 def norm(name):
@@ -231,7 +236,76 @@ def has_commit(repo, sha):
     return git("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
 
 
-def requires_problems(members):
+def rebuild(svc):
+    """Rebuild one development-stack service from its origin/<base> and restart only it, as
+    `dev-rebuild` does by hand, but from a clean detached checkout (never the user's working
+    tree): the image is labeled with the commit, --no-deps leaves the infra alone. None when it
+    runs the new image now, else why not. One rebuild at a time across sessions."""
+    if svc not in compose("config", "--services", check=False).stdout.split():
+        return f"{svc} isn't in the development repo's docker-compose.services.yml (dev-add {svc} <port>)"
+    repo = service_repo(svc)
+    if not (repo / ".git").exists():
+        return f"no clone of {svc} (config.json services, a folder next to this repo, or GitHub)"
+    RUN.mkdir(parents=True, exist_ok=True)
+    with open(RUN / ".rebuild.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        ref = base_ref(repo)
+        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", ref], capture_output=True, text=True).stdout.strip()
+        running, rev = container_revision(svc)
+        if running and rev == sha:  # another session just rebuilt it
+            return None
+        wt = checkout_base(repo, ref, "rebuild")
+        if not wt:
+            return f"couldn't check out {svc} {ref}"
+        try:
+            dockerfile = (wt / "Dockerfile").read_text() if (wt / "Dockerfile").exists() else ""
+            if not dockerfile:
+                return f"{svc} has no Dockerfile"
+            if not re.search(r"^FROM .+ AS build", dockerfile, re.I | re.M):  # an old one copies target/*.jar
+                b = subprocess.run([str(Path(__file__).resolve().parent / "mvn"), "-q", "-B", "package", "-DskipTests"],
+                                   cwd=wt, capture_output=True, text=True)
+                if b.returncode != 0:
+                    return f"mvn package of {svc} {sha[:7]} failed: {(b.stdout + b.stderr).strip()[-300:]}"
+            cfg = json.loads(compose("config", "--format", "json", check=False).stdout or "{}")
+            image = ((cfg.get("services") or {}).get(svc) or {}).get("image") or f"factory/{svc}:local"
+            b = subprocess.run(["docker", "build", "-q", "--build-arg", f"GIT_SHA={sha}", "--label",
+                                f"{REVISION}={sha}", "-t", image, str(wt)], capture_output=True, text=True)
+            if b.returncode != 0:
+                return f"docker build of {svc} {sha[:7]} failed: {(b.stderr or b.stdout).strip()[-300:]}"
+            u = compose("up", "-d", "--no-deps", "--force-recreate", "--wait", svc, check=False)
+            if u.returncode != 0:
+                return f"{svc} {sha[:7]} didn't come up healthy: {(u.stderr or u.stdout).strip()[-300:]}"
+            print(f"REBUILT: {svc} runs {sha[:7]} ({ref})", file=sys.stderr)
+            return None
+        finally:
+            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+
+
+def fixable(reason):
+    """The service a `→ dev-rebuild <svc>` problem names, when a rebuild alone fixes it."""
+    m = re.search(r"→ dev-rebuild ([a-z0-9][a-z0-9-]*)$", reason)
+    return m.group(1) if m and "must trust" not in reason else None
+
+
+def requires_problems(members, fix=None):
+    """requires_problems_once, after rebuilding (config.json verify.auto_rebuild, default on) every
+    service whose only problem is an old or stopped container; a rebuild that fails says why."""
+    unmet = requires_problems_once(members)
+    fix = AUTO_REBUILD if fix is None else fix
+    todo = sorted({fixable(r) for _, r in unmet} - {None}) if fix else []
+    failed = {}
+    for svc in todo:
+        why = rebuild(svc)
+        if why:
+            failed[svc] = why
+    if not todo:
+        return unmet
+    unmet = requires_problems_once(members)
+    return [(n, f"{r} (automatic rebuild failed: {failed[fixable(r)]})" if fixable(r) in failed else r)
+            for n, r in unmet]
+
+
+def requires_problems_once(members):
     """What the task's specs require of services that run in docker (job.json `requires`, from
     spec.md `REQUIRES:` lines) and the running containers don't have: [(needs, reason)]. Per
     service: it runs, its image has the commit and isn't older than origin/<base>, and the GET
@@ -255,9 +329,14 @@ def is_ancestor(repo, old, new):
                           capture_output=True).returncode == 0
 
 
+def service_repo(svc):
+    """The service's clone (config.json services, next to this repo, or a cached GitHub clone)."""
+    return services.locate(svc, REPO, CONFIG) or (REPO.parent / svc)
+
+
 def callee_problem(member, svc, sha, probe):
     """Why the development stack's `svc` can't serve this member's local check, or None."""
-    repo = REPO.parent / svc
+    repo = service_repo(svc)
     running, rev = container_revision(svc)
     if not running:
         return f"{svc} isn't running in the development stack → dev-rebuild {svc}"
@@ -328,7 +407,7 @@ def stale_containers():
     out = []
     for svc in re.findall(r"^  ([a-z0-9][a-z0-9-]*):\s*$", (d / "docker-compose.services.yml").read_text(), re.M):
         running, rev = container_revision(svc)
-        repo = REPO.parent / svc
+        repo = service_repo(svc)
         if not running or not (repo / ".git").exists():
             continue
         ref = base_ref(repo)
@@ -548,10 +627,12 @@ def base_ref(repo):
 
 
 def callers(names, skip):
-    """Repos next to this one whose base branch calls one of `names` and aren't in the task."""
+    """Known services (next to this repo, config.json services, cached GitHub clones) whose base
+    branch calls one of `names` and aren't in the task."""
     out = []
-    for repo in sorted(REPO.parent.iterdir()):
-        if repo.name in skip or not (repo / ".git").exists() or not (repo / "pom.xml").exists():
+    for name in services.known(REPO, CONFIG):
+        repo = services.locate(name, REPO, CONFIG, fetch=False)
+        if name in skip or not repo or not (repo / "pom.xml").exists():
             continue
         ref = base_ref(repo)
         text = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{YAML}"], capture_output=True, text=True).stdout

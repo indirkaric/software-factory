@@ -102,12 +102,49 @@ class PreflightTest(unittest.TestCase):
         return code, out.getvalue()
 
     def test_container_older_than_origin_main_blocks_with_rebuild(self):
-        code, out = self.preflight(self.c1)
+        with mock.patch.object(self.v, "AUTO_REBUILD", False):
+            code, out = self.preflight(self.c1)
         self.assertEqual(3, code)
         self.assertIn("PREFLIGHT: BLOCKED identity runs", out)
         self.assertIn("older than origin/main", out)
         self.assertIn("→ dev-rebuild identity", out)
         self.assertEqual([], Callee.seen, "a stale container is not probed")
+
+    def test_a_stale_container_is_rebuilt_then_ok(self):
+        built = []
+
+        def rebuild(svc):
+            built.append(svc)
+            self.rev = self.c2
+        self.rev = self.c1
+        with mock.patch.object(self.v, "rebuild", side_effect=rebuild), \
+                mock.patch.object(self.v, "AUTO_REBUILD", True), \
+                mock.patch.object(self.v, "requires_problems_once", wraps=self.v.requires_problems_once), \
+                mock.patch.object(self.v, "container_revision", side_effect=lambda s: (True, self.rev)):
+            code, out = self.preflight_with_own_revision()
+        self.assertEqual(["identity"], built)
+        self.assertEqual((0, "PREFLIGHT: OK\n"), (code, out))
+
+    def test_a_failed_rebuild_says_why(self):
+        with mock.patch.object(self.v, "rebuild", return_value="docker build failed"), \
+                mock.patch.object(self.v, "AUTO_REBUILD", True):
+            code, out = self.preflight(self.c1)
+        self.assertEqual(3, code)
+        self.assertIn("automatic rebuild failed: docker build failed", out)
+
+    def preflight_with_own_revision(self):
+        out = io.StringIO()
+        with mock.patch.object(self.v, "REPO", self.caller), \
+                mock.patch.object(self.v, "infra_problems", return_value=[]), \
+                mock.patch.object(self.v, "task", return_value=(None, "t", self.members)), \
+                mock.patch.object(self.v, "base_ref", return_value="origin/main"), \
+                mock.patch.object(self.v, "platform", return_value={"identity": (self.server.server_port, "/identity")}), \
+                contextlib.redirect_stdout(out):
+            try:
+                self.v.preflight("007-x")
+                return 0, out.getvalue()
+            except SystemExit as e:
+                return e.code, out.getvalue()
 
     def test_callee_rejecting_the_caller_blocks(self):
         Callee.TRUSTED = "UI.Identity"

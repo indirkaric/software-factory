@@ -28,7 +28,11 @@ Pipeline, state machine, gate and routing come from zazencodes' software-factory
 | PR | builder ran `gh pr create` | `job advance … gate` opens the draft PR | fewer tools in an agent's hands |
 | Local check | none | `verify` stage: `sf-verifier` + `factory/bin/verify` | "every feature checked locally" |
 | Merge | `gh pr merge` right away | waits for GitHub Actions (`ci_wait_minutes`), then squash | free private repos have no branch protection |
-| Parallel sessions | one orchestrator | per-job claims (`job claim`, lease) and a serialized `job create` | several Claude Code sessions per repo |
+| Parallel sessions | one orchestrator | `job next` claims; a claim lives while the job shows activity; only live jobs hold slots | several sessions, a dead one frees its jobs fast |
+| Orchestration | ~60 rules in SKILL.md | `job next` prints the next action (SPAWN, RUN, ASK…); the skill only executes | predictable, testable, fewer tokens, fewer questions |
+| Other services | cloned next to the repo | `job where`: next to it, config.json `services`, or a cached GitHub clone | services from GitHub or any path |
+| Dependencies | `Depends on: #N` | + `owner/repo#N`, GitHub blocked-by and sub-issues, `sf-planner` for a batch | issues run in the right order without asking |
+| Stale dev services | the user ran `dev-rebuild` | `verify preflight` rebuilds from origin/<base> (`verify.auto_rebuild`) | no waiting on the user |
 | `run <n>` | issue had to carry the label | the label is added | the operator chose the issue |
 | Gate | builds every time | reuses the builder hook's run on the same commit | one `mvn verify` per round |
 | Headers | company-prefixed header names | `service-communication-id`, `correlation-id`, `user-id` | no company names |
@@ -54,7 +58,8 @@ again once fixed, and the third SKIP escalates, because nothing merges unchecked
 <job>` compare that service's container label `org.opencontainers.image.revision` (set by
 `dev-rebuild`) with the commit and with its `origin/<base>`, and call the GET with the caller's
 `service-communication-id` (401/403 = not trusted) before any verifier runs, so a stale or
-rejecting callee is `BLOCKED … → dev-rebuild <service>`, not a spent SKIP. Clients of services outside the run point at their
+rejecting callee is `BLOCKED`, not a spent SKIP; a stale or stopped one is rebuilt from a clean
+checkout of its `origin/<base>` first (`verify.auto_rebuild`, one rebuild at a time across sessions). Clients of services outside the run point at their
 published port from `platform.md`. A round on an unchanged commit reuses the earlier round's
 gate and review PASSes (`REUSED FROM round-<N>`).
 

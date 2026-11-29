@@ -56,7 +56,7 @@ jobs, accepted by the operator. Follow those tagged `[spec-writer]` or `[all]` l
    they differ: build exactly what it says this service provides. The root
    job has no block: its contract is its own `## Other services`.
 7. A service the scope calls or may change: its contract, from `origin/main` only:
-   `git -C <main checkout>/../<service> fetch -q origin`, `… show origin/main:CLAUDE.md` (its
+   `git -C "$(<main checkout>/factory/bin/job where <service>)" fetch -q origin` (`job where`: the service's clone, local or from GitHub), `… show origin/main:CLAUDE.md` (its
    `## Contract`) and `show` / `log origin/main` of its controllers, response
    models, `Constants`, `permissions.txt`, seed users. Never its working tree.
    Cite the endpoint, response and error codes you found in the spec.
@@ -140,7 +140,7 @@ add one error case per new rule and a 403 for each new permission. The
 database starts empty, so create what a step needs first. When a step relies
 on another service the task doesn't change (it runs from its own image), put
 first, per such service: `REQUIRES: <service> <sha> GET <path> (PR #<n>)`: the
-commit the step needs (`git -C <main checkout>/../<service> log origin/main`)
+commit the step needs (`git -C "$(<main checkout>/factory/bin/job where <service>)" log origin/main`)
 and a GET this service calls there (prefix included, `{id}` kept). Before any
 local check the factory checks the container has the commit and isn't older
 than origin/main, and calls the GET with this service's
@@ -180,8 +180,8 @@ decision here goes to a human).
   one, unless intake's `REQUESTS:` has `schema-change` (then require exactly the
   requested change). Otherwise, if the scope can't be met additively, say so
   under Assumptions.
-- Other services: `platform.md` names them, and their repos sit next to this
-  one. Never plan around a downstream endpoint that doesn't exist; put the
+- Other services: `platform.md` names them; `job where <service>` finds their clone (next to
+  this one, config.json `services`, or GitHub). Never plan around a downstream endpoint that doesn't exist; put the
   change it needs under `## Other services`. The factory then asks the user
   and, on yes, opens a job in that service. This job's code only calls the
   contract.

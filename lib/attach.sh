@@ -39,7 +39,8 @@ cfg = json.load(open(path))
 if keep:
     old = json.loads(keep)
     for k in ("concurrency", "max_rounds", "auto_merge", "merge_method", "ci_wait_minutes",
-              "lease_minutes", "routing", "agent_models", "surface_reviewers", "verify", "reference", "reference_roots"):
+              "lease_minutes", "activity_minutes", "auto_link", "services", "service_roots",
+              "github_owner", "routing", "agent_models", "surface_reviewers", "verify", "reference", "reference_roots"):
         if k in old:
             cfg[k] = old[k]
     cfg["protected_paths"] = sorted(set(cfg["protected_paths"]) | set(old.get("protected_paths", [])))

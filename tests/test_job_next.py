@@ -1,0 +1,155 @@
+"""`job next`: the script, not the orchestrator, walks a job through the pipeline."""
+
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from factory_harness import FactoryCase, ROOT, git
+
+sys.path.insert(0, str(ROOT / "kit/factory/bin"))
+import services  # noqa: E402
+
+
+class NextCase(FactoryCase):
+    def next(self, job_id="001-thing", owner="s1"):
+        _, out, err = self.quiet(self.job.cmd_next, self.job.load(job_id), owner)
+        fh = self.job._locks.pop(job_id, None)
+        if fh:
+            fh.close()
+        return out
+
+    def lines(self, out, kind):
+        return [l[len(kind) + 1:] for l in out.splitlines() if l.startswith(kind + " ")]
+
+    def later(self, path):
+        """Mark a file as written after the last dispatch."""
+        t = time.time() + 2
+        os.utime(path, (t, t))
+
+
+class IntakeToBuild(NextCase):
+    def test_walks_from_intake_to_the_builder(self):
+        job = self.new_job(stage="intake", round_=0)
+        out = self.next()
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-intake"])
+        self.assertIn("Job folder: ", self.lines(out, "PROMPT")[0])
+
+        self.later(self.write(job, "intake.md", "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Not built here\nnone\n"))
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "spec")
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-spec-writer model=sonnet"])
+        self.assertEqual(self.saved(job)["agents"]["reviewers"], {"code": "haiku"})
+
+        self.write(job, "spec.md", "# Spec\n\n## Other services\nnone\n")
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "build")
+        self.assertEqual(self.lines(out, "BUILDER"), ["builder-001-thing"])
+        self.assertTrue(self.lines(out, "PROMPT")[0].endswith("Build round 1."))
+
+    def test_another_sessions_job_is_busy(self):
+        self.new_job(stage="intake", round_=0)
+        self.next(owner="s1")
+        self.assertIn("BUSY", self.next(owner="s2"))
+
+    def test_spec_needing_an_unapproved_service_asks_once(self):
+        job = self.new_job(stage="spec", round_=0)
+        self.write(job, "spec.md", "# Spec\n\n## Other services\n- billing: GET /invoices/{id}\n")
+        with mock.patch.dict(self.job.CONFIG, {"auto_link": "ask"}), \
+                mock.patch.object(services, "locate", return_value=self.tmp):
+            out = self.next()
+        self.assertIn("billing", self.lines(out, "ASK")[0])
+        self.assertTrue(self.lines(out, "YES")[0].endswith("link-ok 001-thing billing"))
+        self.assertEqual(self.saved(job)["stage"], "spec")
+
+
+class BuildToVerify(NextCase):
+    def test_ready_build_runs_the_gate_then_reviews_then_verify(self):
+        job = self.new_job(stage="build", round_=1)
+        out = self.next()
+        self.assertEqual(self.lines(out, "BUILDER"), ["builder-001-thing"])
+        self.later(self.write(job, "build.md", "STATUS: READY\n\n## Summary\nDone.\n"))
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "gate")
+        self.assertTrue(self.lines(out, "RUN")[0].endswith("gate 001-thing"))
+
+        self.write(job, "round-1/checks.md", f"GATE: PASS\nCOMMIT: {self.head(job)}\n")
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "review")
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-reviewer-code"])
+
+        self.write(job, "round-1/review-code.md", "VERDICT: PASS\n")
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "verify")
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-verifier"])
+
+    def test_stale_build_md_is_not_taken_as_this_rounds_answer(self):
+        job = self.new_job(stage="build", round_=2)
+        self.write(job, "build.md", "STATUS: READY\n")  # from round 1
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "build")
+        self.assertEqual(len(self.lines(out, "BUILDER")), 1)
+
+    def test_a_builder_that_never_writes_build_md_goes_to_a_human(self):
+        job = self.new_job(stage="build", round_=1)
+        for _ in range(3):
+            out = self.next()
+            self.assertEqual(len(self.lines(out, "BUILDER")), 1)
+        self.assertIn("resuming", self.lines(out, "PROMPT")[0])
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "needs-human")
+        self.assertIn("DONE", out)
+
+    def test_review_changes_send_the_builder_the_reviews(self):
+        job = self.new_job(stage="review", round_=1)
+        job["reviews"] = {"code": "pending"}
+        self.job.save(job)
+        self.write(job, "round-1/review-code.md", "VERDICT: CHANGES\n")
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "build")
+        self.assertIn("Round 1 reviews are in round-1/", self.lines(out, "PROMPT")[0])
+
+    def test_gate_failure_goes_back_to_the_builder(self):
+        job = self.new_job(stage="gate", round_=1)
+        self.write(job, "round-1/checks.md", f"GATE: FAIL\nCOMMIT: {self.head(job)}\n")
+        out = self.next()
+        self.assertEqual(self.saved(job)["round"], 2)
+        self.assertIn("The gate failed", self.lines(out, "PROMPT")[0])
+
+
+class Queue(NextCase):
+    def issues(self, *items):
+        self.update_gh(issues=list(items))
+
+    def test_depends_on_another_repo_waits(self):
+        fake = self.tmp / "bin/gh"
+        fake.write_text(fake.read_text().replace(
+            'elif kind == "issue" and verb == "view":',
+            'elif kind == "issue" and verb == "list":\n    out(state.get("issues", []))\n'
+            'elif kind == "issue" and verb == "view" and "-R" in args:\n    out({"state": "OPEN"})\n'
+            'elif kind == "issue" and verb == "view":'))
+        self.issues({"number": 1, "title": "A", "body": "Depends on: acme/identity#4"},
+                    {"number": 2, "title": "B", "body": "After: #1"},
+                    {"number": 3, "title": "C", "body": ""})
+        _, out, _ = self.quiet(self.job.cmd_queue, "s1")
+        rows = [l.split("\t") for l in out.splitlines()]
+        self.assertEqual([r[:2] for r in rows if r[0] == "wait"], [["wait", "1"], ["wait", "2"]])
+        self.assertIn(["new", "3"], [r[:2] for r in rows])
+
+
+class Services(unittest.TestCase):
+    def test_config_path_and_github_values(self):
+        repo = Path("/tmp/x/service")
+        cfg = {"services": {"a": "/opt/a", "b": "acme/b", "c": "https://github.com/acme/c.git", "d": "../d"}}
+        self.assertEqual(services.where("a", repo, cfg), ("path", Path("/opt/a")))
+        self.assertEqual(services.where("b", repo, cfg), ("github", "acme/b"))
+        self.assertEqual(services.where("c", repo, cfg), ("github", "acme/c"))
+        self.assertEqual(services.where("d", repo, cfg), ("path", Path("/tmp/x/d")))
+        self.assertEqual(services.where("e", repo, {"github_owner": "acme"}), ("github", "acme/e"))
+        self.assertIsNone(services.where("../etc", repo, cfg))
+
+
+if __name__ == "__main__":
+    unittest.main()

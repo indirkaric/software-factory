@@ -49,7 +49,7 @@ jobs, accepted by the operator. Follow those tagged `[intake]` or `[all]` like C
    `~/.config/software-factory/templates/java/.claude/skills/inter-service-propagation/platform.md`)
    if the issue mentions another service: it names the other services. When
    the issue calls one, read its contract from `origin/main`, never its
-   working tree: `git -C <main checkout>/../<service> fetch -q origin`, then
+   working tree: `git -C "$(<main checkout>/factory/bin/job where <service>)" fetch -q origin` (`job where` prints the service's clone: next to this repo, from config.json, or cloned from GitHub), then
    `git … show origin/main:CLAUDE.md` (its `## Contract`) and, to confirm a
    detail, `show` / `log origin/main` of its controllers, response models,
    `Constants` (trusted callers, client authorities) and seed users. Cite the

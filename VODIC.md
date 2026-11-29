@@ -132,7 +132,8 @@ Merge ide tek kad je i GitHub Actions zelen.
   `/software-factory za #3: PAID se nikad ne vraća nazad, dodaj test` = nova runda.
   Feedback možeš dati i dok je job u build/review/verify: ide u sljedeću rundu.
 - Promjenu prava ili postojeće tabele koju issue izričito traži approver sam mergea.
-- Issue sa linijom `Depends on: #N` čeka dok #N nije mergan.
+- Issue sa `Depends on: #N` (ili `owner/repo#N`, ili GitHub "blocked by") čeka dok #N nije zatvoren;
+  više novih issuea odjednom prvo pregleda `sf-planner` i sam odredi redoslijed.
 - Odbaci: `/software-factory odbaci #3, radićemo drugačije`.
 - Lokalna provjera preskočena (zauzet port, ugašen docker): popravi to, pa
   `/software-factory run`; job ponovo provjerava isti commit, bez nove runde.
@@ -191,7 +192,7 @@ software-factory update
 | Simptom | Rješenje |
 |---|---|
 | `could not create ... Administration: write` | novi token (A2), `software-factory setup`, `n` |
-| `VERIFY: SKIP` | okruženju nešto fali (redovi `NEEDS:`): `dev-up`, ili `dev-rebuild <servis>` za zastario kontejner; pa `job reverify` (isti commit, ista runda) |
+| `VERIFY: SKIP` | okruženju nešto fali (redovi `NEEDS:`): `dev-up` (zastario ili ugašen servis fabrika sama rebuilda); pa `job reverify` (isti commit, ista runda) |
 | gate pada "offline" | u sesiji pokreni sa `FACTORY_MVN_ONLINE=1 claude` |
 | port zauzet | zaustavi drugi stack ili promijeni port u `docker-compose.override.yml` |
 | token ističe | `software-factory doctor` upozori 14 dana prije |

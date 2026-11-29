@@ -98,7 +98,7 @@ jobs, accepted by the operator. Follow those tagged `[builder]` or `[all]` like 
   development repo's realm: the factory adds `permissions.txt` to it, locally
   for the check and in the development repo after the merge.
 - Other services only through `platform.md`, `task.md`, `BaseClient` and their
-  contract via `git -C ../<service> show origin/main:<path>` (CLAUDE.md, controllers,
+  contract via `git -C "$(<main checkout>/factory/bin/job where <service>)" show origin/main:<path>` (CLAUDE.md, controllers,
   response models, `Constants`, seed users); never a working tree, never an edit.
 - Every feature must work when the service runs: the factory boots your branch
   (with the task's other services and their callers) against the local
