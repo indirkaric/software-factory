@@ -58,8 +58,9 @@ again once fixed, and the third SKIP escalates, because nothing merges unchecked
 `REQUIRES: <service> <commit> [GET <path>]` lines (job.json `requires`) make `verify preflight
 <job>` compare that service's container label `org.opencontainers.image.revision` (set by
 `dev-rebuild`) with the commit and with its `origin/<base>`, and call the GET with the caller's
-`service-communication-id` (401/403 = not trusted) before any verifier runs, so a stale or
-rejecting callee is `BLOCKED`, not a spent SKIP; a stale or stopped one is rebuilt from a clean
+`service-communication-id` (no answer = `BLOCKED`; 401/403 is only a note, since the probe
+sends no user) before any verifier runs, so a stale or
+unreachable callee is `BLOCKED`, not a spent SKIP; a stale or stopped one is rebuilt from a clean
 checkout of its `origin/<base>` first (`verify.auto_rebuild`, one rebuild at a time across sessions). Clients of services outside the run point at their
 published port from `platform.md`. A round on an unchanged commit reuses the earlier round's
 gate and review PASSes (`REUSED FROM round-<N>`).

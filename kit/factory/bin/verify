@@ -28,7 +28,7 @@ repo's platform.md (`UP: BLOCKED`, exit 3, when platform.md lacks it). A job who
 `REQUIRES: <service> <commit> [GET <path>]` lines (job.json `requires`) needs that service's
 container to run an image labeled org.opencontainers.image.revision with the commit and not
 older than the service's origin/<base>, and, with a GET, the service to answer it as this
-service's service-communication-id with anything but 401/403. A stale or stopped container is
+service's service-communication-id at all (401/403 is only a note). A stale or stopped container is
 rebuilt from a clean checkout of origin/<base> first (verify.auto_rebuild, default on); a
 trusted-caller problem needs a change in that service; else `up` stops with PREFLIGHT: BLOCKED (exit 3). The report is
 <root job>/round-<N>/verify-attempt-<k>.md; `gc` also reports service containers that run an
@@ -309,7 +309,7 @@ def requires_problems_once(members):
     """What the task's specs require of services that run in docker (job.json `requires`, from
     spec.md `REQUIRES:` lines) and the running containers don't have: [(needs, reason)]. Per
     service: it runs, its image has the commit and isn't older than origin/<base>, and the GET
-    the spec names answers this caller's service-communication-id with something else than 401/403."""
+    the spec names answers this caller's service-communication-id (401/403 is only a note)."""
     changed = {m["service"] for m in members}
     out = []
     for m in members:
@@ -380,8 +380,10 @@ def http_status(url, headers):
 
 
 def probe_problem(member, svc, path):
-    """Call `GET path` on svc's published port as the member's service: 401/403 means svc
-    doesn't accept this caller; 2xx, 404, 4xx are fine ({…} placeholders become sf-probe)."""
+    """Call `GET path` on svc's published port as the member's service: only an unreachable svc
+    blocks ({…} placeholders become sf-probe). 401/403 is printed as a note, not a block: the
+    probe sends no user, and a callee that checks the forwarded user's authorities answers 403 to
+    a trusted caller too, so the verifier's real flow as the test users decides."""
     row = platform().get(svc)
     if not row:
         return f"{svc} has no row in {dev_dir() / 'platform.md'}, can't call it → add it (dev repo)"
@@ -394,8 +396,8 @@ def probe_problem(member, svc, path):
     if isinstance(status, str):
         return f"{svc} doesn't answer GET {path} on localhost:{port} ({status}) → dev-rebuild {svc}"
     if status in (401, 403):
-        return (f"{svc} answers {status} to GET {path} as {cid}: it doesn't accept {member['service']} "
-                f"→ {svc} must trust {cid} (Constants, an issue in {svc}), then dev-rebuild {svc}")
+        print(f"NOTE: {svc} answers {status} to GET {path} as {cid} without a user; if the local "
+              f"check fails on it, {svc} may not trust {cid}", file=sys.stderr)
     return None
 
 

@@ -146,15 +146,19 @@ class PreflightTest(unittest.TestCase):
             except SystemExit as e:
                 return e.code, out.getvalue()
 
-    def test_callee_rejecting_the_caller_blocks(self):
+    def test_callee_answering_403_is_only_a_note(self):
+        # The probe sends no user: a callee that checks the user's authorities says 403 to a
+        # trusted caller too, so 403 must not block; the verifier's real flow decides.
         Callee.TRUSTED = "UI.Identity"
+        err = io.StringIO()
         try:
-            code, out = self.preflight(self.c2)
+            with contextlib.redirect_stderr(err):
+                code, out = self.preflight(self.c2)
         finally:
             Callee.TRUSTED = "Profile.Identity"
-        self.assertEqual(3, code)
-        self.assertIn("identity answers 403 to GET /identity/v1/users/{id} as Profile.Identity", out)
-        self.assertIn("then dev-rebuild identity", out)
+        self.assertEqual(0, code)
+        self.assertEqual("PREFLIGHT: OK\n", out)
+        self.assertIn("NOTE: identity answers 403 to GET /identity/v1/users/{id} as Profile.Identity", err.getvalue())
         self.assertEqual([("/identity/v1/users/sf-probe", "Profile.Identity")], Callee.seen)
 
     def test_fresh_container_accepting_the_caller_is_ok(self):
