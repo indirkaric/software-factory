@@ -59,7 +59,11 @@ Usage:
   job retro <job>                after sf-retro: files retro.md's lessons in lessons.json as proposed
   job lessons [accept|drop <L1 …>|all]
                                  list the lessons, or accept/drop them; accepted service lessons go to
-                                 factory/lessons.md (the agents read it), factory ones to backlog.md
+                                 factory/lessons.md (the agents read it), factory ones to backlog.md;
+                                 every accepted (or dropped) lesson is upserted into rag-service too
+  job rag status|sync            the optional knowledge base (config.json rag): reachable, unsynced
+                                 lessons; sync pushes them (also at the start of `job queue`). With
+                                 it, `job next` writes <job folder>/context-<agent>.md before a spawn
   job stats                      first-pass rate, rounds, feedback, escalations, who sends jobs back,
                                  earlier vs later half (is the factory getting better?)
   job link <job> <service>       a change in another service (see `job where`) is approved: open an
@@ -94,6 +98,7 @@ a task of one.
 """
 
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -101,6 +106,8 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1454,6 +1461,7 @@ def cmd_queue(owner=None, only=None):
     """Rows in the order to start them. `mine` rows are jobs this session drives already;
     `resume` and `new` rows fit in the concurrency slots (resumes first); the rest show as
     `hold` until a running job finishes. only: just these issue numbers (`run <n> …`)."""
+    rag_catch_up()  # lessons accepted while rag-service was down
     # A job is done once its PR is merged on GitHub (by the factory or by a person, from
     # needs-human or mid-round), which also closes the issue.
     for j in all_jobs():
@@ -2100,8 +2108,12 @@ def cmd_lessons(args):
                                            "promote some to CLAUDE.md (then drop them) first")
         for x in pick:
             x["status"] = "accepted" if action == "accept" else "dropped"
-        save_lessons(items)
+        save_lessons(items)  # the local files first: they are the source of truth
+        pushed = rag_push([x for x in pick if action == "accept" or "rag_synced" in x])
+        if pushed:
+            save_lessons(items)
     print(f"{'accepted' if action == 'accept' else 'dropped'} {', '.join(x['id'] for x in pick) or 'none'}")
+    rag_report(pushed)
 
 
 def pct(a, b):
@@ -2114,6 +2126,7 @@ def cmd_stats():
     rejected = sum(j["stage"] == "rejected" for j in all_jobs())
     if not done:
         print("no merged jobs yet")
+        rag_stats()
         return
     sig = [(j, job_signals(j)) for j in done]
 
@@ -2144,6 +2157,286 @@ def cmd_stats():
     count = {k: sum(x["status"] == k for x in items) for k in ("proposed", "accepted")}
     pending = sum(j["stage"] in TERMINAL and not j.get("retro") for j in all_jobs())
     print(f"lessons: {count['accepted']} accepted, {count['proposed']} proposed; jobs without a retro: {pending}")
+    rag_stats()
+
+
+# ---- Knowledge base: rag-service (optional) ----------------------------------------------
+#
+# Accepted lessons are also indexed in rag-service (a pgvector knowledge base, config.json "rag"),
+# so `job next` can hand each agent only the lessons for its job and role, as
+# <job folder>/context-<agent>.md, instead of all of factory/lessons.md. lessons.json stays the
+# source of truth; RAG is an index over it. Any failure (refused, timeout, non-2xx, odd JSON, no
+# collection) means no context file: the agents read factory/lessons.md, as without RAG. Nothing
+# here raises or blocks a job. rag-service has no delete-document endpoint: a dropped (or
+# promoted, then dropped) lesson is upserted again with metadata status "dropped", and searches
+# filter on status "accepted". The issue's text reaches rag-service only as a search query.
+
+RAG_DEFAULTS = {"url": "http://localhost:50005/rag-service", "enabled": "auto",
+                "collection": "factory-lessons", "top_k": 8, "timeout_seconds": 2}
+RAG_AGENTS = {"intake", "spec-writer", "builder", "verifier"}  # and every reviewer-<lens>
+_rag = {}  # this command's view of rag-service: ok, why (when not ok), fell_back
+
+
+def rag_conf():
+    return {**RAG_DEFAULTS, **(CONFIG.get("rag") or {})}
+
+
+def rag_call(method, path, body=None):
+    """(HTTP status, JSON body or None) from rag-service, or None when it can't be reached in time."""
+    c = rag_conf()
+    req = urllib.request.Request(c["url"].rstrip("/") + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=float(c["timeout_seconds"])) as r:
+            raw = r.read()
+            try:
+                return r.status, json.loads(raw) if raw else None
+            except ValueError:
+                return r.status, None
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def rag_fail(why):
+    _rag.update(ok=False, why=why)
+
+
+def rag_check(create):
+    """None when rag-service is usable, else why not."""
+    c = rag_conf()
+    if c["enabled"] == "off":
+        return "off"
+    r = rag_call("GET", "/health")
+    if not r:
+        return "not reachable"
+    if r[0] != 200 or not isinstance(r[1], dict) or r[1].get("status") != "UP":
+        return f"health check answered {r[0]} {r[1]!r}"[:120]
+    r = rag_call("GET", f"/v1/collections/{c['collection']}")
+    if r and r[0] == 404 and create:
+        r = rag_call("POST", "/v1/collections", {"name": c["collection"],
+                                                 "description": "Factory lessons, from factory/bin/job"})
+        if r and r[0] in (201, 409):
+            return None
+    if not r:
+        return "not reachable"
+    if r[0] != 200:
+        return f"has no collection {c['collection']}" if r[0] == 404 else f"collection lookup answered {r[0]}"
+    return None
+
+
+def rag_available(create=False):
+    """rag-service answers its health check and has the collection (created when `create`).
+    Checked once per command, then cached; a later failure turns it off for the command."""
+    if "ok" not in _rag or (create and (_rag.get("why") or "").startswith("has no collection")):
+        why = rag_check(create)
+        _rag.update(ok=why is None, why=why)
+    return _rag["ok"]
+
+
+def lesson_tag(text):
+    """`[builder] Do X.` → (builder, `Do X.`); an untagged lesson is for all."""
+    m = re.match(r"\s*\[([a-z][a-z-]*)\]\s*", text)
+    return (m.group(1), text[m.end():]) if m else ("all", text.strip())
+
+
+def rag_doc(x):
+    agent, body = lesson_tag(x["text"])
+    return {"source": f"{REPO.name}/{x['id']}",
+            "title": re.split(r"(?<=[.!?])\s", body.strip(), maxsplit=1)[0][:512],
+            "content": x["text"],
+            "metadata": {"kind": "lesson", "service": REPO.name, "agent": agent, "scope": x["kind"],
+                         "jobs": list(x["sources"]), "status": x["status"]}}
+
+
+def rag_pending(items):
+    """Lessons rag-service doesn't know as they are: accepted ones not pushed yet, and pushed ones
+    dropped since."""
+    return [x for x in items if (x["status"] == "accepted" and not x.get("rag_synced"))
+            or (x["status"] == "dropped" and x.get("rag_synced") is False)]
+
+
+def rag_push(items):
+    """Upsert these lessons.json entries; each gets rag_synced. [(id, created|updated|unchanged|unsynced)]."""
+    if rag_conf()["enabled"] == "off":
+        return []
+    out = []
+    for x in items:
+        x["rag_synced"] = False
+        r = None
+        if rag_available(create=True):
+            r = rag_call("PUT", f"/v1/collections/{rag_conf()['collection']}/documents", rag_doc(x))
+            if not r or r[0] not in (200, 201) or not isinstance(r[1], dict):
+                rag_fail("not reachable" if not r else f"upsert answered {r[0]}")
+                r = None
+        if r:
+            x["rag_synced"] = True
+        out.append((x["id"], r[1].get("status", "?") if r else "unsynced"))
+    return out
+
+
+def rag_report(pushed):
+    if not pushed:
+        return
+    late = [i for i, s in pushed if s == "unsynced"]
+    done = [f"{i} {s}" for i, s in pushed if s != "unsynced"]
+    if done:
+        print("rag: " + ", ".join(done))
+    if late:
+        print(f"rag-service {_rag.get('why')}: {', '.join(late)} unsynced; `job rag sync` (or the next "
+              "`job queue`) pushes them")
+
+
+def rag_catch_up():
+    """Push lessons accepted or dropped while rag-service was down (start of `job queue`)."""
+    if rag_conf()["enabled"] == "off" or not LESSONS.exists():
+        return
+    with lessons_lock() as items:
+        pending = rag_pending(items)
+        if not pending or not rag_available(create=True):
+            return
+        pushed = rag_push(pending)
+        save_lessons(items)
+    print("job: rag sync: " + ", ".join(f"{i} {s}" for i, s in pushed), file=sys.stderr)
+
+
+def cmd_rag(args):
+    c = rag_conf()
+    with lessons_lock() as items:
+        if args == ["sync"]:
+            pending = rag_pending(items)
+            if not rag_available(create=True):
+                print(f"rag-service {_rag['why']} ({c['url']}): {len(pending)} lessons wait")
+                return
+            pushed = rag_push(pending)
+            save_lessons(items)
+            rag_report(pushed)
+            if not pushed:
+                print("rag: nothing to sync")
+            return
+        require(args == ["status"], "rag status|sync")
+        ok = rag_available()
+        indexed = sum(x["status"] == "accepted" and bool(x.get("rag_synced")) for x in items)
+        print(f"url: {c['url']} (enabled: {c['enabled']})")
+        print(f"reachable: {'yes' if ok else 'no, ' + _rag['why']}")
+        print(f"collection: {c['collection']}, top_k {c['top_k']}, timeout {c['timeout_seconds']}s")
+        print(f"documents: {indexed} accepted lessons indexed (by lessons.json; rag-service has no count)")
+        print(f"unsynced: {len(rag_pending(items))}")
+
+
+def rag_query(job):
+    """Search text: the issue title plus intake's summary, or the spec's title once there is one.
+    Only ever the `query` field of a search, never part of a prompt."""
+    d = job_dir(job["id"])
+    spec, intake = d / "spec.md", d / "intake.md"
+    more = ""
+    if spec.exists():
+        more = next((l[2:].strip() for l in spec.read_text().splitlines() if l.startswith("# ")), "")
+    if not more and intake.exists():
+        more = " ".join((section(intake, "Summary") or "").split())
+    return " ".join(x for x in (job.get("title") or "", more) if x)[:2000]
+
+
+def rag_lessons(job, tag, accepted):
+    """The accepted lessons rag-service ranks best for this job and agent (tagged it or all),
+    at most top_k, or None when retrieval failed."""
+    c = rag_conf()
+    query = rag_query(job)
+    if not query or not rag_available():
+        return None
+    scores = {}
+    for who in (tag, "all"):
+        r = rag_call("POST", f"/v1/collections/{c['collection']}/search", {
+            "query": query, "top_k": int(c["top_k"]), "mode": "hybrid",
+            "filter": {"kind": "lesson", "service": REPO.name, "scope": "service", "status": "accepted",
+                       "agent": who}})
+        if not r or r[0] != 200 or not isinstance(r[1], dict) or not isinstance(r[1].get("results"), list):
+            rag_fail("not reachable" if not r else f"search answered {r[0]}")
+            return None
+        for hit in r[1]["results"]:
+            source = str(hit.get("source") if isinstance(hit, dict) else "")
+            lid = source.rpartition("/")[2]
+            if source == f"{REPO.name}/{lid}" and lid in accepted:  # lessons.json has the last word
+                scores[lid] = max(scores.get(lid, 0.0), float(hit.get("score") or 0))
+    return [accepted[k] for k in sorted(scores, key=lambda k: -scores[k])[:int(c["top_k"])]]
+
+
+def rag_context(job, agent):
+    """Before `agent` is spawned for `job`: write <job folder>/context-<tag>.md from rag-service,
+    or remove a stale one when retrieval fails (the agent then reads factory/lessons.md)."""
+    tag = agent.removeprefix("sf-")
+    if tag not in RAG_AGENTS and not tag.startswith("reviewer-"):
+        return
+    path = job_dir(job["id"]) / f"context-{tag}.md"
+    path.unlink(missing_ok=True)
+    if rag_conf()["enabled"] == "off" or not LESSONS.exists():
+        return
+    accepted = {x["id"]: x for x in json.loads(LESSONS.read_text())
+                if x["kind"] == "service" and x["status"] == "accepted"}
+    if not accepted:
+        return  # nothing to retrieve, and no lessons.md either
+    stats = job.setdefault("rag", {"context": 0, "fallback": 0, "lessons": 0})
+    picked = rag_lessons(job, tag, accepted)
+    if picked is None:
+        stats["fallback"] += 1
+        _rag["fell_back"] = True
+        return
+    rows = [f"- [{a}] {b} ({x['id']})" for x in picked for a, b in [lesson_tag(x["text"])]]
+    path.write_text(f"# Lessons for {tag}\n\n"
+                    f"From the knowledge base (rag-service): {len(picked)} of {len(accepted)} accepted lessons of "
+                    f"this service,\nthose tagged [{tag}] or [all] that best match this job. Follow them like "
+                    "CLAUDE.md rules;\nCLAUDE.md wins on conflict. Generated by `factory/bin/job` for this spawn.\n\n"
+                    + ("\n".join(rows) if rows else "No lesson matches this job.") + "\n")
+    stats["context"] += 1
+    stats["lessons"] += len(picked)
+
+
+def rag_tokens():
+    """{agent type: {True|False: [spawns, input tokens]}}: subagents of this service's jobs that did
+    (True) or didn't read a context-<agent>.md, from Claude Code's transcripts (as cost_usd)."""
+    needle = f"Job folder: {JOBS}/"
+    out = {}
+    for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
+        try:
+            kind = json.loads(path.with_suffix(".meta.json").read_text()).get("agentType")
+            with path.open() as f:
+                first = f.readline()
+                if not kind or not first or needle not in prompt_text(first):
+                    continue
+                used, usage = False, {}
+                for line in f:
+                    msg = json.loads(line).get("message")
+                    if not isinstance(msg, dict):
+                        continue
+                    if msg.get("usage") and msg.get("id"):
+                        usage[msg["id"]] = msg["usage"]
+                    for b in msg.get("content") if isinstance(msg.get("content"), list) else []:
+                        if isinstance(b, dict) and b.get("type") == "tool_use" and "/context-" in json.dumps(b.get("input")):
+                            used = True
+        except (OSError, ValueError):
+            continue
+        tokens = sum(u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+                     + u.get("cache_read_input_tokens", 0) for u in usage.values())
+        row = out.setdefault(kind, {True: [0, 0], False: [0, 0]})[used]
+        row[0] += 1
+        row[1] += tokens
+    return out
+
+
+def rag_stats():
+    jobs = all_jobs()
+    use = {k: sum((j.get("rag") or {}).get(k, 0) for j in jobs) for k in ("context", "fallback", "lessons")}
+    items = json.loads(LESSONS.read_text()) if LESSONS.exists() else []
+    accepted = sum(x["kind"] == "service" and x["status"] == "accepted" for x in items)
+    print(f"rag: {use['context']} spawns with a context file, {use['fallback']} fell back to lessons.md; "
+          f"{use['lessons'] / use['context'] if use['context'] else 0:.1f} lessons per context file "
+          f"of {accepted} accepted")
+    for kind, row in sorted(rag_tokens().items()):
+        (n1, t1), (n0, t0) = row[True], row[False]
+        if n1 and n0:
+            print(f"  {kind}: {t1 // n1:,} input tokens/spawn with RAG ({n1}), {t0 // n0:,} without ({n0})")
 
 
 # ---- job next: the orchestrator asks the script what to do -----------------------------
@@ -2204,6 +2497,7 @@ def stuck(job, why):
 
 
 def spawn(out, job, agent, prompt, model=None, name=None):
+    rag_context(job, agent)
     extra = (f" model={model}" if model else "") + (f" name={name}" if name else "")
     out.add("SPAWN", agent + extra)
     out.add("PROMPT", prompt)
@@ -2360,6 +2654,7 @@ def build_message(job):
 
 
 def builder(out, job, text):
+    rag_context(job, "builder")
     out.add("BUILDER", f"builder-{job['id']}" + (f" model={agent_model(job, 'builder')}" if agent_model(job, "builder") else ""))
     out.add("PROMPT", text)
 
@@ -2632,6 +2927,8 @@ def cmd_next(job, owner):
         if res != AGAIN:
             break
         print(f"#{job['issue']} {job['id']}: → {job['stage']} (round {job['round']})")
+    if _rag.get("fell_back"):
+        out.add("TELL", f"rag-service {_rag['why']}, agents use factory/lessons.md")
     for line in out.lines:
         print(line)
 
@@ -2730,6 +3027,8 @@ def main(argv):
             cmd_lessons(args)
         elif cmd == "stats" and not args:
             cmd_stats()
+        elif cmd == "rag" and args:
+            cmd_rag(args)
         else:
             die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
     except Transient as e:

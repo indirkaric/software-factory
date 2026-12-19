@@ -26,8 +26,8 @@ through the `verify` script.
 
 ## Read
 
-`<main checkout>/factory/lessons.md`, if it exists: lessons from this service's earlier
-jobs, accepted by the operator. Follow those tagged `[verifier]` or `[all]` like CLAUDE.md rules; CLAUDE.md wins on conflict.
+`<job folder>/context-verifier.md` if it exists (lessons picked for this job from the knowledge
+base), else `<main checkout>/factory/lessons.md` if it exists: this service's lessons, accepted by the operator. Follow those tagged `[verifier]` or `[all]` like CLAUDE.md rules; CLAUDE.md wins on conflict.
 
 1. With a `Task:` line: `task.md`. Its table lists each job of the task:
    service, job id, branch, worktree. The job folder of a row is

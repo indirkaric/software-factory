@@ -32,8 +32,8 @@ write only `<job folder>/build.md` and `handoff.md`: the rest belongs to the use
 
 ## Read first
 
-`<main checkout>/factory/lessons.md`, if it exists: lessons from this service's earlier
-jobs, accepted by the operator. Follow those tagged `[builder]` or `[all]` like CLAUDE.md rules; CLAUDE.md wins on conflict.
+`<job folder>/context-builder.md` if it exists (lessons picked for this job from the knowledge
+base), else `<main checkout>/factory/lessons.md` if it exists: this service's lessons, accepted by the operator. Follow those tagged `[builder]` or `[all]` like CLAUDE.md rules; CLAUDE.md wins on conflict.
 
 1. `CLAUDE.md` in the worktree (none there: `<main checkout>/CLAUDE.md`): the package layout and the non-negotiable rules.
    Follow them. Two parts of its "Agent behavior" are replaced in the factory:
