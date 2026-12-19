@@ -53,7 +53,8 @@
     "factory/checks.sh",
     "factory/config.json",
     "src/main/resources/checkstyle/*",
-    ".github/workflows/*"
+    ".github/workflows/*",
+    "factory/checks-python.sh"
   ],
   "prices_usd_per_mtok": {
     "claude-fable-5-2": {

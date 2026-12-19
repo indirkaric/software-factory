@@ -1,6 +1,6 @@
 ---
 name: sf-reviewer-db
-description: Factory review lens. Reviews a Java/Spring Boot job branch's persistence changes (entities or MongoDB documents, Liquibase changesets, indexes, repositories, queries, transactions) and writes round-N/review-db.md.
+description: Factory review lens. Reviews a Java/Spring Boot or Python/FastAPI job branch's persistence changes (entities or MongoDB documents, Liquibase changesets, indexes, repositories, queries, transactions) and writes round-N/review-db.md.
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 hooks:
@@ -18,6 +18,9 @@ You write exactly one file, `<job folder>/round-<N>/review-db.md`.
 exists, and a verdict that is only in your reply is lost (the factory
 resumes you to write it). You never
 edit code or any other file.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Where you work
 

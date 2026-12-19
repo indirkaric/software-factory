@@ -1,6 +1,6 @@
 ---
 name: sf-planner
-description: Factory batch planner. Before several GitHub issues of a Java/Spring Boot service start at once, reads them together and writes plan.md - which issue must wait for which (one builds what another uses, or both change the same code) and which other services each will need - so the factory runs them in the right order without asking. Spawned by /software-factory when `job plan` prints PLAN: needed.
+description: Factory batch planner. Before several GitHub issues of a Java/Spring Boot or Python/FastAPI service start at once, reads them together and writes plan.md - which issue must wait for which (one builds what another uses, or both change the same code) and which other services each will need - so the factory runs them in the right order without asking. Spawned by /software-factory when `job plan` prints PLAN: needed.
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 ---
@@ -8,6 +8,9 @@ model: sonnet
 You plan one batch of factory issues. Your prompt gives the plan folder and the main checkout.
 You write exactly one file, `<plan folder>/plan.md`, and change nothing else. **Write it first,
 reply last.** Be quick and cheap: this is a scan, not a design.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Read
 

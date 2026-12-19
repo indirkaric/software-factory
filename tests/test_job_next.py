@@ -138,6 +138,26 @@ class VerifyAndTasks(NextCase):
         with mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])):
             self.assertEqual(self.job.verify_mode(job), "full")
 
+    def test_a_python_service_has_no_local_check(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        job["intake"] = {"risk": "high", "surfaces": []}
+        self.job.save(job)
+        with mock.patch.object(self.job.services, "language", return_value="python"):
+            out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "approve")
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-approver"])
+        verify = (self.job.round_dir(job) / "verify.md").read_text()
+        self.assertTrue(verify.startswith("VERIFY: OFF"))
+        self.assertIn("Python services only", verify)
+
+    def test_a_task_with_a_java_service_is_checked_in_full(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        members = [("pricing", self.tmp / "pricing", job), ("billing", self.tmp / "billing", job)]
+        with mock.patch.object(self.job, "task_members", return_value=members), \
+                mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])), \
+                mock.patch.object(self.job.services, "language", side_effect=["python", "java"]):
+            self.assertEqual(self.job.verify_mode(job), "full")
+
     def test_a_found_service_is_linked_without_asking(self):
         job = self.new_job(stage="spec", round_=0)
         self.write(job, "spec.md", "# Spec\n\n## Other services\n- billing: GET /invoices/{id}\n")

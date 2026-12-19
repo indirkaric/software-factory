@@ -631,8 +631,8 @@ def cmd_link(job, service, what):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]*", service), f"not a service name: {service}")
     require(what.strip(), "say on stdin what the other service must change")
     other = services.locate(service, REPO, CONFIG)
-    require(other and (other / "pom.xml").exists(),
-            f"can't find a Maven repo for {service} (config.json services, a folder next to this repo, "
+    require(other and services.is_service(other),
+            f"can't find a Maven or Python repo for {service} (config.json services, a folder next to this repo, "
             f"or GitHub): `job service {service} <path|owner/repo>`, then link again")
     require(service not in {s for s, _, _ in task_members(job)}, f"{service} is already part of the task")
     cli = Path.home() / ".local/bin/software-factory"
@@ -2464,8 +2464,11 @@ def task_root(job):
 
 def verify_mode(job):
     """config.json verify.mode_by_risk[risk] or verify.mode: full (the default) or off. A task across
-    services is always checked in full: its services must be seen working together."""
+    services is always checked in full: its services must be seen working together. Off when every
+    service of the task is a Python one (verify boots Java services only)."""
     v = CONFIG.get("verify") or {}
+    if all(services.language(repo) == "python" for _, repo, _ in task_members(job)):
+        return "off"  # the local check boots Java services only
     mode = (v.get("mode_by_risk") or {}).get((job.get("intake") or {}).get("risk"), v.get("mode", "full"))
     return "off" if mode == "off" and not task_root(job) else "full"
 
@@ -2475,8 +2478,10 @@ def step_verify(out, job, owner, state):
         head = git(job, "rev-parse", "HEAD").stdout.strip()
         rd = round_dir(job)
         rd.mkdir(parents=True, exist_ok=True)
-        (rd / "verify.md").write_text(f"VERIFY: OFF\nCOMMIT: {head}\n\n## Why\nconfig.json verify.mode is off for "
-                                      f"risk {(job.get('intake') or {}).get('risk')}: no local check.\n")
+        why = ("Python services only: the local check boots Java services"
+               if all(services.language(repo) == "python" for _, repo, _ in task_members(job))
+               else f"config.json verify.mode is off for risk {(job.get('intake') or {}).get('risk')}")
+        (rd / "verify.md").write_text(f"VERIFY: OFF\nCOMMIT: {head}\n\n## Why\n{why}: no local check.\n")
         advance(job, "approve")
         return AGAIN
     root = task_root(job)

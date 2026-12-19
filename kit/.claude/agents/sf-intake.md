@@ -1,6 +1,6 @@
 ---
 name: sf-intake
-description: Factory step 1. Reads a GitHub issue for this Java/Spring Boot service and decides whether it is worth building and at what scope (ACCEPT, NEEDS-INFO or REJECT), rates its risk and surfaces, and writes intake.md.
+description: Factory step 1. Reads a GitHub issue for this Java/Spring Boot or Python/FastAPI service and decides whether it is worth building and at what scope (ACCEPT, NEEDS-INFO or REJECT), rates its risk and surfaces, and writes intake.md.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 hooks:
@@ -31,6 +31,9 @@ If you can't read it, say so under a `## Reference` heading and judge without it
 Your decision is the most important one in the factory. Every job you accept
 costs a spec, a build and several reviews, so accept only work that is worth
 that, scoped so it can land as one small pull request.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Read
 

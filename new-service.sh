@@ -2,13 +2,14 @@
 # Create a new project from the factory's templates and put it on GitHub.
 # Usually run through `software-factory new` or `/software-factory new`.
 #
-#   ./new-service.sh --name invoice --kind java|proxy|dev [--db postgres|mongo] [--domain Invoice] [--calls a,b]
+#   ./new-service.sh --name invoice --kind java|proxy|python|dev [--db postgres|mongo] [--domain Invoice] [--calls a,b]
 #       [--port 50001] [--dir ~/Desktop/projects] [--ref <project path>] [--public] [--offline]
 #
 #   java     Spring Boot service with its own database: Postgres (JPA, Liquibase; default) or,
 #            with --db mongo, MongoDB (Spring Data MongoDB, MongoTemplate)
 #   proxy    Spring Boot proxy/BFF from templates/java/proxy-skeleton: no database, its reference
 #            module forwards --domain CRUD to the first --calls service
+#   python   Python/FastAPI service from templates/python (a small starter and CLAUDE.md, no skeleton)
 #   dev      development repo: docker compose with Postgres, Keycloak, LocalStack, aliases
 #   --ref       optional: a local project the factory's agents read as an example in every
 #               job of the new service (config.json "reference"; `job create --ref` overrides)
@@ -22,7 +23,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 fail() { echo "new: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 cfg() { sed -n "s/^$1=//p" "$HOME/.config/software-factory/config.env" 2>/dev/null | tail -1 || true; }
@@ -46,13 +47,14 @@ while (( $# )); do
 done
 [[ -n "$NAME" && -n "$KIND" ]] || usage 1
 [[ "$DATABASE" == postgres || "$DATABASE" == mongo ]] || fail "--db is postgres or mongo, not $DATABASE"
-[[ "$DATABASE" == postgres || "$KIND" == java ]] || fail "--db mongo is for a java service (a proxy or dev repo has no database)"
+[[ "$DATABASE" == postgres || "$KIND" == java ]] || fail "--db mongo is for a java service (a proxy, python or dev repo has none)"
+[[ "$KIND" != python || ( -z "$DOMAIN" && -z "$CALLS" ) ]] || fail "--domain and --calls are for java services"
 [[ "$NAME" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || fail "name must be kebab-case: $NAME"
 DIR="${DIR:-$HOME/Desktop/projects}"; VIS="${VIS:-private}"
 mkdir -p "$DIR"; DIR="$(cd "$DIR" && pwd)"; TARGET="$DIR/$NAME"
 [[ ! -e "$TARGET" ]] || fail "$TARGET already exists"
 if [[ -n "$REF" ]]; then
-  [[ "$KIND" != dev ]] || fail "--ref is for java services"
+  [[ "$KIND" != dev ]] || fail "--ref is for java and python services"
   REF="${REF/#\~/$HOME}"; [[ -d "$REF" ]] || fail "--ref $REF is not a folder"; REF="$(cd "$REF" && pwd)"
 fi
 CONF="$HOME/.config/software-factory"; TEMPLATE_REG="$HERE/templates/java/.claude/skills/inter-service-propagation/platform.md"
@@ -81,6 +83,26 @@ publish() {  # create the GitHub repo from $TARGET and push main
   echo "    https://github.com/$OWNER/$NAME"
 }
 
+set_ref() {  # the --ref project into the new service's factory/config.json
+  [[ -n "$REF" ]] || return 0
+  python3 - "$TARGET/factory/config.json" "$REF" <<'PY'
+import json, sys
+p, ref = sys.argv[1:]
+cfg = json.load(open(p)); cfg["reference"] = ref
+open(p, "w").write(json.dumps(cfg, indent=2) + "\n")
+PY
+  echo "    reference project for every job: $REF"
+}
+
+commit_dev() {  # commit and push the development repo's registration of $NAME
+  if (( ONLINE )) && [[ -z "$(git -C "$DEV" status --porcelain -- . ':!docker-compose.services.yml' ':!docker-mounts' ':!scripts/hosts.txt' ':!platform.md')" ]]; then
+    git -C "$DEV" add docker-compose.services.yml docker-mounts scripts/hosts.txt platform.md
+    git -C "$DEV" commit -q -m "Add $NAME" && (git -C "$DEV" push -q 2>/dev/null && echo "    committed and pushed" || echo "    committed (push it yourself)")
+  else
+    echo "    changed, not committed (the repo has other changes): review and commit it"
+  fi
+}
+
 if [[ "$KIND" == dev ]]; then
   step "development repo $TARGET from templates/dev"
   cp -R "$HERE/templates/dev" "$TARGET"
@@ -94,10 +116,15 @@ import sys
 for line in open(sys.argv[1]):
     c = [x.strip() for x in line.strip().strip("|").split("|")]
     if len(c) == 6 and c[2].isdigit():
-        print(c[0], c[2], "-" if "persistence" not in c[5] else "mongo" if "mongo" in c[5] else "db")
+        print(c[0], c[2], "python" if c[5] == "python" else "-" if "persistence" not in c[5]
+              else "mongo" if "mongo" in c[5] else "db")
 PY
   while read -r svc port db; do
-    "$TARGET/scripts/add-service.sh" "$svc" "$port" $([[ "$db" != - ]] && echo "--$db" "${svc//-/_}") >/dev/null
+    case "$db" in
+      -) "$TARGET/scripts/add-service.sh" "$svc" "$port" >/dev/null ;;
+      python) "$TARGET/scripts/add-service.sh" "$svc" "$port" --python >/dev/null ;;
+      *) "$TARGET/scripts/add-service.sh" "$svc" "$port" "--$db" "${svc//-/_}" >/dev/null ;;
+    esac
     echo "    registered $svc ($port)"
   done
   git -C "$TARGET" init -q -b main && git -C "$TARGET" add -A && git -C "$TARGET" commit -q -m "Development stack from the software factory"
@@ -113,6 +140,46 @@ PY
   fi
   step "done"
   echo "next: cd $TARGET && ./scripts/install-aliases.sh && dev-hosts && dev-up   (dev-help lists the commands)"
+  exit 0
+fi
+
+if [[ "$KIND" == python ]]; then
+  step "generate $NAME (Python/FastAPI)"
+  ARGS=(--name "$NAME" --target "$TARGET" --registry "$REG")
+  [[ -n "$PORT" ]] && ARGS+=(--port "$PORT")
+  (( ONLINE )) || ARGS+=(--no-register)
+  python3 "$HERE/templates/python/scripts/new_service.py" "${ARGS[@]}"
+  PORT="$(sed -n 's/^    port: int = \([0-9]*\)$/\1/p' "$TARGET/app/config.py")"
+
+  step "checks (ruff, pytest with coverage >= 80 %)"
+  (cd "$TARGET" && python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check -e ".[dev]" \
+    && .venv/bin/ruff check . && .venv/bin/ruff format --check . \
+    && .venv/bin/pytest -q -p no:cacheprovider --cov=app --cov-fail-under=80) \
+    || fail "the checks fail on the new service; see the output above"
+
+  step "git"
+  git -C "$TARGET" init -q -b main
+  git -C "$TARGET" add -A
+  git -C "$TARGET" commit -q -m "Initial $NAME service (Python/FastAPI) from the software factory"
+  (( ONLINE )) && publish
+  "$HERE/software-factory" attach "$TARGET" >/dev/null && echo "    factory attached (labels, factory/ excluded from git)"
+  set_ref
+  if [[ -x "$DEV/scripts/add-service.sh" ]]; then
+    step "development repo $DEV"
+    if grep -q -- '--python' "$DEV/scripts/add-service.sh"; then
+      "$DEV/scripts/add-service.sh" "$NAME" "$PORT" --python
+      commit_dev
+    else
+      echo "    $DEV/scripts/add-service.sh has no --python yet: copy scripts/add-service.sh from the factory's"
+      echo "    templates/dev, then run: $DEV/scripts/add-service.sh $NAME $PORT --python"
+    fi
+  else
+    echo "    no development repo at $DEV: run 'software-factory new development dev' (it imports every registered service)"
+  fi
+  step "done"
+  echo "service: $TARGET (port $PORT, python)"
+  (( ONLINE )) && echo "github:  https://github.com/$OWNER/$NAME"
+  echo "next:    open Claude Code in $TARGET and run /software-factory <feature> or /software-factory run"
   exit 0
 fi
 
@@ -140,15 +207,7 @@ git -C "$TARGET" add -A
 git -C "$TARGET" commit -q -m "Initial $NAME service from the software factory skeleton"
 (( ONLINE )) && publish
 "$HERE/software-factory" attach "$TARGET" >/dev/null && echo "    factory attached (labels, factory/ excluded from git)"
-if [[ -n "$REF" ]]; then
-  python3 - "$TARGET/factory/config.json" "$REF" <<'PY'
-import json, sys
-p, ref = sys.argv[1:]
-cfg = json.load(open(p)); cfg["reference"] = ref
-open(p, "w").write(json.dumps(cfg, indent=2) + "\n")
-PY
-  echo "    reference project for every job: $REF"
-fi
+set_ref
 if [[ -x "$DEV/scripts/add-service.sh" ]]; then
   step "development repo $DEV"
   if [[ "$ROLE" == persistence && "$DATABASE" == mongo ]]; then
@@ -156,12 +215,7 @@ if [[ -x "$DEV/scripts/add-service.sh" ]]; then
     else fail "$DEV/scripts/add-service.sh has no --mongo yet: copy scripts/add-service.sh and the mongodb service from the factory's templates/dev, then run: $DEV/scripts/add-service.sh $NAME $PORT --mongo ${NAME//-/_}"; fi
   elif [[ "$ROLE" == persistence ]]; then "$DEV/scripts/add-service.sh" "$NAME" "$PORT" --db "${NAME//-/_}"
   else "$DEV/scripts/add-service.sh" "$NAME" "$PORT"; fi
-  if (( ONLINE )) && [[ -z "$(git -C "$DEV" status --porcelain -- . ':!docker-compose.services.yml' ':!docker-mounts' ':!scripts/hosts.txt' ':!platform.md')" ]]; then
-    git -C "$DEV" add docker-compose.services.yml docker-mounts scripts/hosts.txt platform.md
-    git -C "$DEV" commit -q -m "Add $NAME" && (git -C "$DEV" push -q 2>/dev/null && echo "    committed and pushed" || echo "    committed (push it yourself)")
-  else
-    echo "    changed, not committed (the repo has other changes): review and commit it"
-  fi
+  commit_dev
 else
   echo "    no development repo at $DEV: run 'software-factory new development dev' (it imports every registered service)"
   echo "    registry: $REG"

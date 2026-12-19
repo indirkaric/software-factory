@@ -7,7 +7,8 @@
 # Copies kit/factory/ to <repo>/factory/ keeping the repo's config.json choices,
 # sets base_branch from origin, keeps factory/, .worktrees/ and CLAUDE.local.md
 # out of git through .git/info/exclude (nothing to commit), creates the
-# factory labels on GitHub, and downloads the Maven dependencies once.
+# factory labels on GitHub, and downloads the Maven dependencies once (a Python
+# service, pyproject.toml without pom.xml: creates .venv and installs it once).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +17,9 @@ fail() { echo "attach: $*" >&2; exit 1; }
 warn() { echo "attach: warning: $*" >&2; }
 
 [[ "$(git -C "$TARGET" rev-parse --show-toplevel)" == "$TARGET" ]] || fail "$TARGET is not the root of its git repository"
-[[ -f "$TARGET/pom.xml" ]] || fail "$TARGET has no pom.xml; the factory works on Maven services"
+LANG_="java"
+if [[ ! -f "$TARGET/pom.xml" && -f "$TARGET/pyproject.toml" ]]; then LANG_="python"
+elif [[ ! -f "$TARGET/pom.xml" ]]; then fail "$TARGET has no pom.xml or pyproject.toml; the factory works on Maven and Python services"; fi
 ORIGIN="$(git -C "$TARGET" remote get-url origin 2>/dev/null || true)"
 [[ "$ORIGIN" == *github.com* ]] || warn "origin is '${ORIGIN:-missing}', not GitHub; the factory needs GitHub issues and PRs"
 
@@ -30,11 +33,11 @@ mkdir -p "$TARGET/factory"
 rm -rf "$TARGET/factory/bin"
 cp -R "$HERE/kit/factory/." "$TARGET/factory/"
 find "$TARGET/factory/bin" -name '__pycache__' -prune -exec rm -rf {} +
-chmod +x "$TARGET/factory/checks.sh" "$TARGET/factory/bin/"*
+chmod +x "$TARGET/factory/checks.sh" "$TARGET/factory/checks-python.sh" "$TARGET/factory/bin/"*
 
-python3 - "$TARGET/factory/config.json" "$BASE" "$KEEP" <<'PY'
+python3 - "$TARGET/factory/config.json" "$BASE" "$KEEP" "$LANG_" <<'PY'
 import json, sys
-path, base, keep = sys.argv[1:4]
+path, base, keep, lang = sys.argv[1:5]
 cfg = json.load(open(path))
 if keep:
     old = json.loads(keep)
@@ -45,17 +48,35 @@ if keep:
             cfg[k] = old[k]
     cfg["protected_paths"] = sorted(set(cfg["protected_paths"]) | set(old.get("protected_paths", [])))
 cfg["base_branch"] = base
+cfg["language"] = lang
 open(path, "w").write(json.dumps(cfg, indent=2) + "\n")
 PY
 
 EXCLUDE="$(git -C "$TARGET" rev-parse --git-path info/exclude)"
 [[ "$EXCLUDE" = /* ]] || EXCLUDE="$TARGET/$EXCLUDE"
 mkdir -p "$(dirname "$EXCLUDE")"; touch "$EXCLUDE"
-for line in "/factory/" "/.worktrees/" "/CLAUDE.local.md"; do
+EXTRA=(); [[ "$LANG_" == python ]] && EXTRA=("/.venv/" "*.egg-info/" ".coverage" ".pytest_cache/" ".ruff_cache/" "__pycache__/")
+for line in "/factory/" "/.worktrees/" "/CLAUDE.local.md" "${EXTRA[@]}"; do
   grep -qxF "$line" "$EXCLUDE" || echo "$line" >> "$EXCLUDE"
 done
 
 NOTES="$TARGET/CLAUDE.local.md"; touch "$NOTES"
+if [[ "$LANG_" == python ]] && ! grep -q '^## Software factory' "$NOTES"; then cat >> "$NOTES" <<'NOTE'
+
+## Software factory
+
+`/software-factory run` builds the open GitHub issues labeled `factory`:
+intake → spec → build → gate (`factory/checks.sh`: ruff, pytest with coverage
+>= 80 %) → review → approve → merge, one PR per issue on branch
+`factory/<job-id>`, each in its own worktree `.worktrees/<job-id>` with its own
+`.venv`. State is in `factory/jobs/`; `factory/bin/job` is its only writer.
+`factory/`, `.worktrees/`, `.venv/` and this file are in `.git/info/exclude`.
+This is a Python/FastAPI service: CLAUDE.md holds every rule, and
+`~/.config/software-factory/templates/python/FACTORY.md` maps the factory's
+Java wording onto Python. Factory agents report through their files; the
+operator's run authorizes commits and pushes on the job's own branch only.
+NOTE
+fi
 grep -q '^## Software factory' "$NOTES" || cat >> "$NOTES" <<'NOTE'
 
 ## Software factory
@@ -81,9 +102,16 @@ if (( FIRST )); then
       gh label create factory:needs-human --color D93F0B --description "The factory needs a human decision" --force >/dev/null) \
       || warn "could not create the factory labels (token needs Issues: write)"
   fi
-  echo "attach: first time here, downloading the Maven dependencies once..."
-  (cd "$TARGET" && mvn -B -ntp -q dependency:go-offline >/dev/null 2>&1) \
-    || warn "mvn dependency:go-offline failed; the offline gate may fail until 'mvn verify' ran once here"
+  if [[ "$LANG_" == python ]]; then
+    echo "attach: first time here, installing the Python dependencies into .venv once..."
+    (cd "$TARGET" && { [[ -x .venv/bin/python ]] || python3 -m venv .venv; } &&
+      .venv/bin/pip install -q --disable-pip-version-check -e ".[dev]" >/dev/null 2>&1) \
+      || warn "pip install -e .[dev] failed; factory/checks.sh retries it on every run"
+  else
+    echo "attach: first time here, downloading the Maven dependencies once..."
+    (cd "$TARGET" && mvn -B -ntp -q dependency:go-offline >/dev/null 2>&1) \
+      || warn "mvn dependency:go-offline failed; the offline gate may fail until 'mvn verify' ran once here"
+  fi
 fi
 if grep -qE '^COPY .*target/[^ ]*\.jar' "$TARGET/Dockerfile" 2>/dev/null && ! grep -qiE '^FROM .+ AS build' "$TARGET/Dockerfile"; then
   warn "Dockerfile copies a prebuilt target/*.jar: 'docker compose --build' packs whatever jar is there,
@@ -91,4 +119,4 @@ if grep -qE '^COPY .*target/[^ ]*\.jar' "$TARGET/Dockerfile" 2>/dev/null && ! gr
   ~/.config/software-factory/templates/java/skeleton/ (dev-rebuild runs mvn package first until then)"
 fi
 echo "$STAMP" > "$TARGET/factory/.stamp"
-echo "factory $([[ $FIRST == 1 ]] && echo attached to || echo upgraded in) $TARGET (base $BASE; nothing to commit)"
+echo "factory $([[ $FIRST == 1 ]] && echo attached to || echo upgraded in) $TARGET ($LANG_, base $BASE; nothing to commit)"

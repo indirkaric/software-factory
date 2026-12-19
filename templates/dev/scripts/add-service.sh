@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Register a Java service in this development repo (idempotent).
+# Register a service in this development repo (idempotent).
 #
-#   scripts/add-service.sh <name> <port> [--db <database> | --mongo <database>]
+#   scripts/add-service.sh <name> <port> [--db <database> | --mongo <database> | --python]
 #
 # - docker-compose.services.yml: the service, built from ../<name>, on <port>,
 #   alias <name>.factory.local (start it by name)
@@ -9,31 +9,36 @@
 #   and in the running Postgres when it is up
 # - with --mongo: MongoDB user <db>_app (password <db>_app, readWrite on <db>) in
 #   docker-mounts/mongodb/<name>.js, and in the running MongoDB when it is up
+# - with --python: a Python/FastAPI service, healthcheck on /<name>/health (no database here;
+#   a Python service that needs one is registered with --db once it has it)
 # - scripts/hosts.txt: <name>.factory.local
 set -euo pipefail
 DEV="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="${1:?name}"; PORT="${2:?port}"; shift 2
-DB=""; MONGO=""
+DB=""; MONGO=""; PYTHON=""
 case "${1:-}" in
   --db) DB="${2:?database}" ;;
   --mongo) MONGO="${2:?database}" ;;
+  --python) PYTHON=1 ;;
   "") ;;
-  *) echo "add-service: unknown option $1 (--db <db> or --mongo <db>)" >&2; exit 1 ;;
+  *) echo "add-service: unknown option $1 (--db <db>, --mongo <db> or --python)" >&2; exit 1 ;;
 esac
 [[ "$NAME" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "add-service: bad name $NAME" >&2; exit 1; }
 for d in "$DB" "$MONGO"; do
   [[ -z "$d" || "$d" =~ ^[a-z][a-z0-9_]*$ ]] || { echo "add-service: bad database name $d" >&2; exit 1; }
 done
 
-python3 - "$DEV/docker-compose.services.yml" "$NAME" "$PORT" "$DB" "$MONGO" <<'PY'
+python3 - "$DEV/docker-compose.services.yml" "$NAME" "$PORT" "$DB" "$MONGO" "$PYTHON" <<'PY'
 import sys
-path, name, port, db, mongo = sys.argv[1:6]
+path, name, port, db, mongo, python = sys.argv[1:7]
 text = open(path).read()
 if f"\n  {name}:\n" in text:
     sys.exit(0)
 var = name.upper().replace("-", "_")
 deps = "      db:\n        condition: service_healthy\n" if db else ""
 deps += "      mongodb:\n        condition: service_healthy\n" if mongo else ""
+health = (f'["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(\'http://localhost:{port}/{name}/health\')"]'
+          if python else f'["CMD-SHELL", "wget -q --spider http://localhost:{port}/actuator/health || exit 1"]')
 block = f"""  {name}:
     image: ${{{var}_IMAGE:-factory/{name}:local}}
     build: ${{PROJECTS_DIR:-..}}/{name}
@@ -43,7 +48,7 @@ block = f"""  {name}:
         condition: service_healthy
     ports: ["{port}:{port}"]
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:{port}/actuator/health || exit 1"]
+      test: {health}
       interval: 15s
       retries: 20
     networks:
@@ -88,4 +93,4 @@ EOF
 fi
 grep -qxF "$NAME.factory.local" "$DEV/scripts/hosts.txt" || echo "$NAME.factory.local" >> "$DEV/scripts/hosts.txt"
 [[ -f "$DEV/../$NAME/permissions.txt" ]] && python3 "$DEV/scripts/realm.py" sync "$DEV/../$NAME"
-echo "add-service: $NAME on port $PORT${DB:+, database $DB}${MONGO:+, MongoDB $MONGO} (dev-rebuild $NAME; dev-hosts to refresh /etc/hosts)"
+echo "add-service: $NAME on port $PORT${DB:+, database $DB}${MONGO:+, MongoDB $MONGO}${PYTHON:+, Python} (dev-rebuild $NAME; dev-hosts to refresh /etc/hosts)"

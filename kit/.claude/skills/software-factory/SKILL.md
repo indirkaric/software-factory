@@ -1,7 +1,7 @@
 ---
 name: software-factory
-description: Run the Java backend software factory on the GitHub issues of the service in this folder (one pull request per issue, merged when approved and green), or create a new service or development repo from the factory's templates. Use when the user types /software-factory run, /software-factory run <n>, /software-factory issues, /software-factory new <name> java|dev [proxy], /software-factory context, /software-factory retro, /software-factory lessons, /software-factory stats, or /software-factory followed by anything else (a question, feedback on a job, a new feature).
-argument-hint: "run | run <n> [<n>...] [--ref <path>] | issues | new <name> java [proxy] [--db postgres|mongo] [--ref <path>] | new <name> dev | context | retro | lessons | stats | <question, feedback or feature>"
+description: Run the backend software factory (Java/Spring Boot or Python/FastAPI) on the GitHub issues of the service in this folder (one pull request per issue, merged when approved and green), or create a new service or development repo from the factory's templates. Use when the user types /software-factory run, /software-factory run <n>, /software-factory issues, /software-factory new <name> java|python|dev [proxy], /software-factory context, /software-factory retro, /software-factory lessons, /software-factory stats, or /software-factory followed by anything else (a question, feedback on a job, a new feature).
+argument-hint: "run | run <n> [<n>...] [--ref <path>] | issues | new <name> java [proxy] [--db postgres|mongo] [--ref <path>] | new <name> python [--ref <path>] | new <name> dev | context | retro | lessons | stats | <question, feedback or feature>"
 ---
 
 # Software factory
@@ -127,12 +127,18 @@ Work out what the user wants (ask which job when unclear); state changes go thro
 Not a job. Kinds: `java` (own database, `templates/java/skeleton`: `--db postgres` (default) or
 `--db mongo`; a java service without a stated database: ask Postgres or MongoDB), `java proxy`
 (no database, `proxy-skeleton`: forwards `--domain` CRUD to the first `--calls` service; none:
-ask, else placeholder `backend`), `dev`; missing: ask. Only when said: `--domain <Entity>`,
-`--calls a,b`, `--ref <path>`. Say in one line what will be created, then run
-`~/.local/bin/software-factory new <name> java [proxy] [--db X] [--domain X] [--calls a,b] [--ref
-<path>]` (or `new <name> dev`) in the background. It generates the project, runs `mvn verify`,
-creates the private GitHub repo, pushes `main`, registers a java service in the development repo.
+ask, else placeholder `backend`), `python` (FastAPI: `templates/python`, a small starter and
+CLAUDE.md, no skeleton; no `--db`, `--domain`, `--calls`), `dev`; missing: ask. Only when said:
+`--domain <Entity>`, `--calls a,b`, `--ref <path>`, `--port N`. Say in one line what will be
+created, then run `~/.local/bin/software-factory new <name> java [proxy] [--db X] [--domain X]
+[--calls a,b] [--ref <path>]` (or `new <name> python [--ref <path>]`, `new <name> dev`) in the
+background. It generates the project, runs its checks (`mvn verify`; Python: ruff + pytest),
+creates the private GitHub repo, pushes `main`, registers the service in the development repo.
 Report the folder and URL.
+
+A Python service (attach prints `python`): the same loop and agents; they read
+`~/.config/software-factory/templates/python/FACTORY.md` (in their prompts' rules), the gate runs
+ruff and pytest, and a job of Python services only has no local check (`VERIFY: OFF`).
 
 ## Guardrails
 

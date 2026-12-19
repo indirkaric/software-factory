@@ -63,8 +63,9 @@ def protected_changes(worktree):
 
 def checks_sha():
     h = hashlib.sha1()
-    for f in (CHECKS, FACTORY / "config.json"):
-        h.update(f.read_bytes())
+    for f in (CHECKS, FACTORY / "checks-python.sh", FACTORY / "config.json"):
+        if f.exists():
+            h.update(f.read_bytes())
     return h.hexdigest()
 
 

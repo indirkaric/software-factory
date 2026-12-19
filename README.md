@@ -1,4 +1,4 @@
-# Software Factory for Java backends
+# Software Factory for Java and Python backends
 
 > 🇧🇦 Bosanski: [README.bs.md](README.bs.md) · step by step: [GUIDE.md](GUIDE.md) ·
 > korak po korak: [VODIC.md](VODIC.md)
@@ -19,6 +19,7 @@ It also **creates new projects** with one command:
 ```
 /software-factory new identity java           Spring Boot service with its own Postgres database
 /software-factory new ui-service java proxy --calls identity   proxy/BFF from the proxy skeleton: no database, forwards to identity
+/software-factory new pricing python          Python/FastAPI service: a small starter + CLAUDE.md, no skeleton
 /software-factory new development dev         local stack: docker compose, Keycloak, LocalStack, Postgres, aliases
 ```
 
@@ -59,6 +60,7 @@ is never written to, so `update` always fast-forwards. Linux or WSL (macOS: unte
 /software-factory new development dev   once: the local stack (then: dev-up)
 /software-factory new invoice java      a service on Postgres, registered in the development repo
 /software-factory new profile java --db mongo   … the same on MongoDB
+/software-factory new pricing python    a Python/FastAPI service (ruff + pytest, coverage >= 80 %)
 /software-factory add a status to invoices: DRAFT, SENT, PAID   → opens an issue and builds it
 /software-factory run                   every open issue labeled `factory`
 /software-factory run 1                 issue #1 now (same as /software-factory-run 1)

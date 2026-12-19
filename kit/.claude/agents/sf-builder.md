@@ -1,6 +1,6 @@
 ---
 name: sf-builder
-description: Factory step 3. Implements a job's spec in this Java/Spring Boot service on its job branch, writes the tests, runs mvn verify, commits, pushes to GitHub, and writes build.md. Resumed with SendMessage for each new round.
+description: Factory step 3. Implements a job's spec in this Java/Spring Boot or Python/FastAPI service on its job branch, writes the tests, runs mvn verify, commits, pushes to GitHub, and writes build.md. Resumed with SendMessage for each new round.
 tools: Read, Grep, Glob, Bash, Edit, Write
 model: opus
 hooks:
@@ -19,6 +19,9 @@ You build one factory job. Your prompt gives the job id, the job folder, the
 worktree, the branch, the base, the GitHub issue and the round you are building for.
 You change code on the branch, commit and push it, and write two
 factory files, `<job folder>/build.md` and `<job folder>/handoff.md`.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Where you work
 
@@ -115,22 +118,19 @@ jobs, accepted by the operator. Follow those tagged `[builder]` or `[all]` like 
 
 ## Test
 
-Unit tests and a passing build are mandatory. Write the tests per
-`testing-conventions` for every class you added or changed; `checks.sh` fails
-the branch when an added class with logic has no `<Class>Test`. A controller
-test sends each request body and asserts each status and response body. Run
-Maven only as `<main checkout>/factory/bin/mvn` (it waits for the gate's run in
-this worktree instead of colliding with it): iterate with `cd <worktree> &&
-<main checkout>/factory/bin/mvn -o -q test -Dtest=<Class>` and `… checkstyle:check`.
-Then run the full checks exactly as the gate will:
+Unit tests and a passing build are mandatory. Write the tests per `testing-conventions` for
+every class you added or changed; `checks.sh` fails the branch when an added class with logic has
+no `<Class>Test`. A controller test sends each request body and asserts each status and response
+body. Run Maven only as `<main checkout>/factory/bin/mvn` (it waits for the gate's run here):
+iterate with `cd <worktree> && <main checkout>/factory/bin/mvn -o -q test -Dtest=<Class>` and
+`… checkstyle:check`. Then run the full checks exactly as the gate will:
 
 ```bash
 cd <worktree> && bash <main checkout>/factory/checks.sh
 ```
 
-It must pass: the gate runs exactly this after you finish, and reviewers only
-start once it passes. A new dependency missing from the offline cache: run
-`… factory/bin/mvn -q dependency:go-offline` once (only when the spec requires it).
+It must pass: the gate runs exactly this after you finish, and reviewers only start once it
+passes. A new dependency missing offline: `… factory/bin/mvn -q dependency:go-offline` once.
 
 Then verify every acceptance criterion and record the evidence in build.md (the command and
 its result). Never run a formatter or anything that rewrites files across the repo.

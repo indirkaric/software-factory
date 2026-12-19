@@ -73,13 +73,24 @@ def locate(name, repo, config, fetch=True):
         return dest
 
 
+def is_service(path):
+    """A repo the factory builds: Maven (Java/Spring Boot) or pyproject.toml (Python/FastAPI)."""
+    return (path / "pom.xml").exists() or (path / "pyproject.toml").exists()
+
+
+def language(path):
+    """java or python, from the build file at the repo root."""
+    return "python" if (path / "pyproject.toml").exists() and not (path / "pom.xml").exists() else "java"
+
+
 def known(repo, config):
     """Service names the factory can find without asking GitHub: config.json `services`, git
-    repos with a pom.xml next to this one or under `service_roots`, and clones already cached."""
+    repos with a pom.xml (or a pyproject.toml) next to this one or under `service_roots`, and clones
+    already cached."""
     out = set(config.get("services") or {})
     for root in [repo.parent, *[Path(os.path.expanduser(r)) for r in config.get("service_roots") or []]]:
         if root.is_dir():
-            out |= {p.name for p in root.iterdir() if (p / ".git").exists() and (p / "pom.xml").exists()}
+            out |= {p.name for p in root.iterdir() if (p / ".git").exists() and is_service(p)}
     if CACHE.is_dir():
-        out |= {p.name for p in CACHE.glob("*/*") if (p / "pom.xml").exists()}
+        out |= {p.name for p in CACHE.glob("*/*") if is_service(p)}
     return sorted(out - {repo.name})

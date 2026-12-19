@@ -83,6 +83,15 @@ runs `mvn verify`, creates the private repo and pushes `main` with auto-merge an
 and registers the service in the development repo (compose, database, host alias, registry
 `platform.md`). Run it locally with `dev-rebuild invoice`, or `mvn spring-boot:run` from the IDE.
 
+**Python/FastAPI**: `/software-factory new pricing python` (or `software-factory new pricing python`
+in a terminal; `--port N`, `--ref <path>`, `--offline` as above). No skeleton: a small starter
+(`app/main.py`, settings, `/pricing/health`, tests, CI, Dockerfile) and a `CLAUDE.md` with the
+conventions (router → service → repository, Pydantic schemas, errors, tests). It runs `ruff` and
+`pytest` (coverage >= 80 %), creates the repo, pushes `main` and registers the service
+(`add-service.sh --python`). Jobs then run as for Java: the gate is `ruff` + `pytest` in a
+`.venv` per worktree, and the local check (`verify`) is skipped: it boots Java services only.
+Locally: `.venv/bin/uvicorn app.main:app --reload --port <port>`, or `dev-rebuild pricing`.
+
 ## Phase D — every day
 
 1. `cd ~/Desktop/projects/invoice && claude`
@@ -119,7 +128,7 @@ and registers the service in the development repo (compose, database, host alias
 
 Open Claude Code in it and run `/software-factory run`. Without a `CLAUDE.md`, the factory
 writes one from the code first (and asks before committing it). The repo needs a GitHub
-`origin` and a `pom.xml`.
+`origin` and a `pom.xml` (or a `pyproject.toml` for a Python service).
 
 ## Update
 

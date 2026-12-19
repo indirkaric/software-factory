@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# software-factory - a Claude Code software factory for Java backends on GitHub.
+# software-factory - a Claude Code software factory for Java and Python backends on GitHub.
 #
 #   software-factory setup                 once per machine: GitHub token, Claude Code skill + agents, MCP
 #   software-factory update                pull the newest factory and reinstall it
@@ -7,6 +7,8 @@
 #                                          [--public] [--offline]
 #                                          new Spring Boot service (Postgres, or --db mongo; proxy = no database) on GitHub;
 #                                          --ref: a local project agents read as an example
+#   software-factory new <name> python [--port N] [--ref <path>] [--public] [--offline]
+#                                          new Python/FastAPI service (small starter + CLAUDE.md) on GitHub
 #   software-factory new <name> dev [--public] [--offline]
 #                                          new development repo (compose: Postgres, Keycloak, LocalStack, MongoDB)
 #   software-factory doctor [dir]          check the tools, the token's GitHub permissions, a repo
@@ -23,7 +25,7 @@ CONF="$HOME/.config/software-factory"
 CFG="$CONF/config.env"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
-usage() { sed -n '2,19p' "$HERE/software-factory" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "$HERE/software-factory" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 fail() { echo "software-factory: $*" >&2; exit 1; }
 need_setup() { [[ -f "$CFG" ]] || fail "run '$HERE/software-factory setup' first"; }
 cfg() { [[ -f "$CFG" ]] && sed -n "s/^$1=//p" "$CFG" | tail -1 || true; }
@@ -92,10 +94,11 @@ case "$cmd" in
 
   new)
     need_setup
-    [[ $# -ge 2 && "$1" != -* ]] || fail "usage: software-factory new <name> java [proxy] [--db postgres|mongo] | dev  [options]"
+    [[ $# -ge 2 && "$1" != -* ]] || fail "usage: software-factory new <name> java [proxy] [--db postgres|mongo] | python | dev  [options]"
     name="$1"; kind="$2"; shift 2
     if [[ "$kind" == java && "${1:-}" == proxy ]]; then kind=proxy; shift; fi
-    [[ "$kind" == java || "$kind" == proxy || "$kind" == dev ]] || fail "kind is java, java proxy or dev, not '$kind'"
+    [[ "$kind" == java || "$kind" == proxy || "$kind" == python || "$kind" == dev ]] \
+      || fail "kind is java, java proxy, python or dev, not '$kind'"
     exec "$HERE/new-service.sh" --name "$name" --kind "$kind" --dir "$(projects_dir)" "$@" ;;
 
   doctor)

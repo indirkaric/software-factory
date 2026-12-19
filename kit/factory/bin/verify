@@ -45,6 +45,8 @@ ports from its .env; MongoDB too when a MongoDB service runs); each job gets its
 kills a process it didn't start: a foreign process on an infra port is reported (exit 3).
 If the factory started the infra itself, the last `down` stops it again; infra the user
 started (dev-up) stays up. Exit 3 means the environment is missing (docker, the dev repo).
+Python services (pyproject.toml, no pom.xml) are not booted (`NOT BOOTED:` lines); a task of only
+Python services has no local check (`job` writes VERIFY: OFF).
 """
 
 import fcntl
@@ -698,6 +700,10 @@ def up(job_id, extra):
     owner = members[-1]["jobjson"]  # the root job: callers live as long as its check
     apps = []
     for m in members:
+        if services.language(Path(m["repo"])) == "python":
+            print(f"NOT BOOTED: {m['service']} is a Python service (its tests, the gate and CI check it); "
+                  "callers reach it at its published port from platform.md")
+            continue
         jar, err = build_jar(m["worktree"])
         if not jar:
             die(f"{m['service']}: mvn package failed:\n{err}")

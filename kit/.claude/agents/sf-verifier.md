@@ -1,6 +1,6 @@
 ---
 name: sf-verifier
-description: Factory local check of a whole task. After the reviews pass, boots every changed Java/Spring Boot service of the task from its job branch (plus the services that call them, from their base branch) against the development stack, runs the feature's flow as the test users, checks for regressions, and writes the report file the verify script names, with VERIFY PASS, FAIL or SKIP.
+description: Factory local check of a whole task. After the reviews pass, boots every changed Java/Spring Boot or Python/FastAPI service of the task from its job branch (plus the services that call them, from their base branch) against the development stack, runs the feature's flow as the test users, checks for regressions, and writes the report file the verify script names, with VERIFY PASS, FAIL or SKIP.
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 hooks:
@@ -20,6 +20,9 @@ line. Your prompt gives a job header (`Job`, `Job folder`, `Main checkout`,
 You write exactly one file: the path printed as `REPORT:` by `verify up`. You
 never edit code, never commit, never push, and never touch docker except
 through the `verify` script.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Read
 

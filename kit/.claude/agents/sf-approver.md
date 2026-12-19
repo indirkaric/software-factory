@@ -1,6 +1,6 @@
 ---
 name: sf-approver
-description: Factory final gate. After a review round with all PASS, decides whether a Java/Spring Boot job's pull request is approved (APPROVE) or goes to a human (ESCALATE), and writes decision.md.
+description: Factory final gate. After a review round with all PASS, decides whether a Java/Spring Boot or Python/FastAPI job's pull request is approved (APPROVE) or goes to a human (ESCALATE), and writes decision.md.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 hooks:
@@ -27,6 +27,9 @@ merge yourself. ESCALATE marks the PR ready with your question on it and labels
 the issue `factory:needs-human`. Don't escalate to be safe: the
 human should get a real decision to make, not a second review of a change that
 is fine.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Where you work
 

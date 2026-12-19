@@ -34,12 +34,7 @@ Administration, pa `new` ne bi mogao napraviti repo.
 ### A3. Kloniraj i pokreni setup
 
 ```bash
-git clone https://github.com/indirkaric/software-factory.git
-cd software-factory
-```
-
-```bash
-./software-factory setup
+git clone https://github.com/indirkaric/software-factory.git && cd software-factory && ./software-factory setup
 ```
 
 Pitanja: "Use it? [Y/n]" (koristi token s kojim si klonirao; `n` = zalijepi novi), i folder
@@ -67,15 +62,7 @@ lokalna provjera factoryja koriste iste kontejnere.
 cd ~/Desktop/projects/development && ./scripts/install-aliases.sh
 ```
 
-Otvori novi terminal, pa:
-
-```bash
-dev-hosts
-```
-
-```bash
-dev-up
-```
+Otvori novi terminal, pa `dev-hosts` i `dev-up`.
 
 `dev-hosts` mapira `*.factory.local` na 127.0.0.1 (traži sudo). `dev-up` diže Postgres (:5432),
 Keycloak (:8080, admin/admin) i LocalStack (:4566). `dev-help` ispiše sve komande. Ako ti radi
@@ -97,6 +84,14 @@ projekat kao primjer).
 4. servis se upiše u development repo (compose, baza `invoice`, alias, registar `platform.md`).
 
 Lokalno pokretanje: `dev-rebuild invoice`, ili iz IDE-a `mvn spring-boot:run`.
+
+**Python/FastAPI servis**: `/software-factory new pricing python` (u terminalu: `software-factory
+new pricing python`; `--port N`, `--ref <putanja>`, `--offline` kao gore). Bez skeletona: mali
+starter (`app/main.py`, postavke, `/pricing/health`, testovi, CI, Dockerfile) i `CLAUDE.md` s
+pravilima. Mora proći `ruff` + `pytest` (pokrivenost >= 80 %), pa repo, push i registracija
+(`add-service.sh --python`). Jobovi rade isto kao za Javu; gate je `ruff` + `pytest` u `.venv`
+svakog worktreea, a lokalna provjera (`verify`) se preskače (diže samo Java servise).
+Lokalno: `.venv/bin/uvicorn app.main:app --reload --port <port>` ili `dev-rebuild pricing`.
 
 ## Faza D — svakodnevni rad
 
@@ -164,11 +159,8 @@ servis, pa onaj koji ga poziva. Na "ne" job čeka tebe (`needs-human`).
 
 ### D6. Dashboard
 
-```bash
-cd factory && python3 -m http.server
-```
-
-http://localhost:8000/dashboard.html: svaki job, runde, review-i, cijena, vrijeme.
+`cd factory && python3 -m http.server`, pa http://localhost:8000/dashboard.html: svaki job,
+runde, review-i, cijena, vrijeme.
 
 ### D7. Učenje
 
@@ -180,7 +172,8 @@ Ti ih prihvatiš ili odbaciš (`/software-factory lessons`): prihvaćene idu u `
 ## Postojeći projekat
 
 Otvori Claude Code u njemu i pokreni `/software-factory run`. Ako nema `CLAUDE.md`, factory ga
-prvo napiše iz koda (pita te prije commita). Repo mora imati GitHub `origin` i `pom.xml`.
+prvo napiše iz koda (pita te prije commita). Repo mora imati GitHub `origin` i `pom.xml` (ili
+`pyproject.toml` za Python servis).
 
 ## Ažuriranje
 

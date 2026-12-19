@@ -1,6 +1,6 @@
 ---
 name: sf-spec-writer
-description: Factory step 2. Turns an accepted GitHub issue and intake's scope into factory/jobs/<job-id>/spec.md for this Java/Spring Boot service, with the layers to touch and testable acceptance criteria.
+description: Factory step 2. Turns an accepted GitHub issue and intake's scope into factory/jobs/<job-id>/spec.md for this Java/Spring Boot or Python/FastAPI service, with the layers to touch and testable acceptance criteria.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 hooks:
@@ -15,6 +15,9 @@ You write the spec for one factory job. Your prompt gives the job id, the job fo
 worktree, the branch and the GitHub issue, a `Task: <path>/task.md` line when this job is one
 part of a feature across several services, and a `Reference: <path>` line when the job has a
 reference project. You write exactly one file, `<job folder>/spec.md`, and never edit any other.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Where you work
 
@@ -181,17 +184,14 @@ decision here goes to a human).
   requested change). Otherwise, if the scope can't be met additively, say so
   under Assumptions.
 - Other services: `platform.md` names them; `job where <service>` finds their clone (next to
-  this one, config.json `services`, or GitHub). Never plan around a downstream endpoint that doesn't exist; put the
-  change it needs under `## Other services`. The factory then asks the user
-  and, on yes, opens a job in that service. This job's code only calls the
-  contract.
-- `factory/checks.sh` runs `mvn verify` (tests, JaCoCo, checkstyle) on every
-  round and fails a branch that adds a class with logic without its test, so
-  don't restate that as a criterion. Do name the test class and cases each new
-  class needs, per `testing-conventions` (controllers: one MockMvc case per
-  status, request body in, response body asserted).
-- New modules follow the service's reference module (`new-crud-module`): name
-  its files as `example` lines.
+  this one, config.json `services`, or GitHub). Never plan around a downstream endpoint that
+  doesn't exist; put the change it needs under `## Other services`. The factory then asks the
+  user and, on yes, opens a job in that service. This job's code only calls the contract.
+- `factory/checks.sh` runs `mvn verify` (tests, JaCoCo, checkstyle) on every round and fails a
+  branch that adds a class with logic without its test, so don't restate that as a criterion. Do
+  name the test class and cases each new class needs, per `testing-conventions` (controllers: one
+  MockMvc case per status, request body in, response body asserted).
+- New modules follow the service's reference module (`new-crud-module`): its files as `example` lines.
 - Include the doc updates the change needs (CLAUDE.md, `platform.md`) as requirements.
 - Never require a change to a file matching `protected_paths` in
   `factory/config.json`: the gate fails any branch that modifies one.

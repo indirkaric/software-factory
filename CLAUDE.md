@@ -1,7 +1,7 @@
 # software-factory
 
 The factory itself: a Claude Code skill + agents that build GitHub issues of Java/Spring Boot
-services into merged PRs, and templates for new projects. Talk to the user in Bosnian; code,
+and Python/FastAPI services into merged PRs, and templates for new projects. Talk to the user in Bosnian; code,
 docs and commits in English (the Bosnian docs are README.bs.md and VODIC.md).
 
 ## Layout
@@ -15,7 +15,10 @@ docs and commits in English (the Bosnian docs are README.bs.md and VODIC.md).
 - `templates/java/`: two skeletons (placeholders `{{...}}`, `ROOT` = root package): `skeleton/`
   (persistence, Postgres) and `proxy-skeleton/` (proxy/BFF, own CLAUDE.md); `mongo/` turns the
   persistence skeleton into a MongoDB service (`--database mongo`: remove.txt + overlay/); the shared CLAUDE.md, skills,
-  `platform.md` registry, `scripts/new_service.py` (picks the skeleton by role). `templates/dev/`: development repo.
+  `platform.md` registry, `scripts/new_service.py` (picks the skeleton by role).
+- `templates/python/`: FastAPI starter (`project/`, no skeleton), its `scripts/new_service.py`, and
+  `FACTORY.md` (how the Java-worded agents work in a Python service; `checks.sh` hands a repo with
+  `pyproject.toml` and no `pom.xml` to `checks-python.sh`). `templates/dev/`: development repo.
 
 ## Rules
 
@@ -24,7 +27,8 @@ docs and commits in English (the Bosnian docs are README.bs.md and VODIC.md).
   `BASE_PACKAGE` (default `com.<user>`).
 - After changing `templates/java/skeleton`, `mongo/` or `proxy-skeleton`, generate all three (persistence
   on postgres and on mongo, proxy) and run
-  `mvn verify` (`templates/java/README.md`). Infrastructure both share (security, `WebClientConfig`,
+  `mvn verify` (`templates/java/README.md`). After changing `templates/python/project`, generate one
+  and run its checks (`templates/python/README.md`). Infrastructure both share (security, `WebClientConfig`,
   `Check`, exceptions, checkstyle) is changed in both. After changing `kit/factory/bin/*`, `python3 -m py_compile` and
   `python3 -m unittest discover -s tests`.
 - The template `platform.md` stays empty: `new` registers services in the user's development

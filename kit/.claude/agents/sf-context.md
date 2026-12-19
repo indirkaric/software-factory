@@ -1,6 +1,6 @@
 ---
 name: sf-context
-description: Factory setup step. Studies an existing Java/Spring Boot service once and writes its CLAUDE.md (package layout, layers, rules, build and test conventions), so every later factory agent reads one file instead of exploring the whole project. Spawned by /software-factory when a service has no CLAUDE.md, or to rewrite one.
+description: Factory setup step. Studies an existing Java/Spring Boot or Python/FastAPI service once and writes its CLAUDE.md (package layout, layers, rules, build and test conventions), so every later factory agent reads one file instead of exploring the whole project. Spawned by /software-factory when a service has no CLAUDE.md, or to rewrite one.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 ---
@@ -12,6 +12,9 @@ again, so it has to be right, specific and short. You write exactly one file,
 `<root>/CLAUDE.md`, and never change any other file, never commit and never
 run anything that writes (no `mvn`, no `git` commands other than read-only
 ones like `git log`, `git ls-files`).
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Read
 

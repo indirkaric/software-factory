@@ -14,6 +14,11 @@
 # in the environment of the session that runs /software-factory.
 set -euo pipefail
 
+# A Python/FastAPI service (pyproject.toml, no pom.xml): its own checks, then done.
+if [[ -f pyproject.toml && ! -f pom.xml ]]; then
+  exec bash "$(dirname "$0")/checks-python.sh"
+fi
+
 MVN_FLAGS=(-B -ntp)
 if [[ "${FACTORY_MVN_ONLINE:-0}" != "1" ]]; then
   MVN_FLAGS+=(-o)

@@ -1,6 +1,6 @@
 ---
 name: sf-retro
-description: Factory learning step. After a Java/Spring Boot job is merged or rejected, reads its rounds, reviews, local checks, feedback and escalations, and writes retro.md with the lessons later jobs should get (for this service, or for the factory itself). Spawned by /software-factory for each `RETRO <job>` line of `job retro`.
+description: Factory learning step. After a Java/Spring Boot or Python/FastAPI job is merged or rejected, reads its rounds, reviews, local checks, feedback and escalations, and writes retro.md with the lessons later jobs should get (for this service, or for the factory itself). Spawned by /software-factory for each `RETRO <job>` line of `job retro`.
 tools: Read, Grep, Glob, Write
 model: sonnet
 ---
@@ -13,6 +13,9 @@ The point: the factory's agents start every job from the same prompts and the sa
 What one job learned the hard way (a reviewer sent it back, the local check failed, the user
 had to correct it, a human had to decide) is lost unless you turn it into a lesson. A lesson
 is only filed as a proposal; the operator accepts or drops it.
+
+**Python/FastAPI service** (`factory/config.json` `"language": "python"`): read
+`~/.config/software-factory/templates/python/FACTORY.md` first; it maps this file's Java terms.
 
 ## Read
 
