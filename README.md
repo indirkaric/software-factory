@@ -134,6 +134,15 @@ service from its branch, wires them to each other, also boots the services that 
 every GET endpoint. A failure goes back only to the service at fault. Merges follow the task
 order: the called service first, the caller last.
 
+## Knowledge base (optional)
+
+With rag-service running (`docker compose --profile dev up -d` in its repo), accepted
+lessons are also indexed there (`config.json` `rag`: url, `enabled: auto|off`, collection, `top_k`,
+timeout). Before each spawn `job next` writes `<job folder>/context-<agent>.md` with the few lessons
+for that job and agent, instead of the agent reading all of `factory/lessons.md`. `job rag status`
+shows it; `job rag sync` (and every `job queue`) catches up lessons accepted while it was down.
+Everything works without it: on any failure the agents read `factory/lessons.md`, as before.
+
 ## Parallel sessions and ports
 
 Every session can run its own job. Each job has its own worktree, branch, port (51000-51999,

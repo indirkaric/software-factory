@@ -101,7 +101,9 @@ concurrency limit and the claims hold across all of them.
   which to accept (`L1 L3`, `all`, `none`): `job lessons accept <ids>`, `drop` the rest; never
   without the user. Seen in 3+ jobs: offer to move it into CLAUDE.md (diff, commit on the base
   branch on their yes, then `job lessons drop <id>`).
-- **stats**: `job stats` + two lines on it (first-pass rate, who sends jobs back, earlier vs later).
+  Relay its `rag` lines (indexed, or unsynced while rag-service is down: `job rag sync` later).
+- **stats**: `job stats` + two lines on it (first-pass rate, who sends jobs back, earlier vs later,
+  and what the RAG lessons saved, when it shows).
 
 ## /software-factory <anything>
 

@@ -169,6 +169,12 @@ Ti ih prihvatiš ili odbaciš (`/software-factory lessons`): prihvaćene idu u `
 (čitaju ih svi agenti servisa), a one o samoj fabrici u `factory/backlog.md`.
 `/software-factory stats` pokaže da li je bolje: first-pass, runde, ko najčešće vraća jobove.
 
+### D8. Baza znanja (opciono)
+
+Pokreni rag-service (`docker compose --profile dev up -d` u njegovom repou): prihvaćene lekcije idu i
+tamo, a svaki agent dobije samo lekcije za svoj job (`context-<agent>.md` u folderu joba). Bez njega
+(ili kad padne) agenti čitaju `factory/lessons.md` kao i do sad. `factory/bin/job rag status|sync`.
+
 ## Postojeći projekat
 
 Otvori Claude Code u njemu i pokreni `/software-factory run`. Ako nema `CLAUDE.md`, factory ga

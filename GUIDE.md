@@ -124,6 +124,14 @@ Locally: `.venv/bin/uvicorn app.main:app --reload --port <port>`, or `dev-rebuil
    `factory/lessons.md`, which every agent of the service reads, and factory ones to
    `factory/backlog.md`. `/software-factory stats` shows whether it is getting better.
 
+## Knowledge base (optional)
+
+Start rag-service (`docker compose --profile dev up -d` in its repo) and the factory indexes the
+accepted lessons there; before each agent `job next` writes `context-<agent>.md` in the job folder
+with only the lessons for that job and agent (at most `top_k`, `config.json` `rag`). Without it
+(or when it fails or is slow) the agents read `factory/lessons.md`, and `job next` says so once.
+`factory/bin/job rag status` shows it; `job rag sync` pushes lessons accepted while it was down.
+
 ## An existing project
 
 Open Claude Code in it and run `/software-factory run`. Without a `CLAUDE.md`, the factory

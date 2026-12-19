@@ -147,11 +147,14 @@ class FactoryCase(unittest.TestCase):
                "FAKE_GH_LOG": str(self.gh_log), "FAKE_GATE_RC": "0"}
         patches = [mock.patch.dict(os.environ, env)]
         for name, value in [("REPO", self.repo), ("JOBS", self.repo / "factory/jobs"), ("BIN", bindir),
+                            ("FACTORY", self.repo / "factory"), ("LESSONS", self.repo / "factory/lessons.json"),
                             ("REF_GRANTS", self.tmp / "conf/reference-grants.json"), ("RETRY_WAITS", [0])]:
             patches.append(mock.patch.object(self.job, name, value))
         patches.append(mock.patch.object(self.job, "cost_usd", return_value=0.0))
         patches.append(mock.patch.object(self.job, "preflight", return_value=(True, [])))
-        patches.append(mock.patch.object(self.job, "CONFIG", {**self.job.CONFIG, "ci_wait_minutes": 0}))
+        # rag off: a test never reaches a real rag-service (test_rag.py turns on a fake one)
+        patches.append(mock.patch.object(self.job, "CONFIG", {**self.job.CONFIG, "ci_wait_minutes": 0,
+                                                              "rag": {"enabled": "off"}}))
         for p in patches:
             p.start()
             self.addCleanup(p.stop)

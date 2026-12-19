@@ -143,6 +143,14 @@ servise koji ih pozivaju (sa njihovog `main`-a, da se vidi da li je nešto sloml
 flow feature-a i smoke svih GET endpointa. Greška ide nazad samo servisu koji je kriv. Merge
 ide redom: prvo pozvani servis, pa onaj koji ga poziva.
 
+## Baza znanja (opciono)
+
+Kad radi rag-service (`docker compose --profile dev up -d` u njegovom repou),
+prihvaćene lekcije se indeksiraju i tamo (`config.json` `rag`). Prije svakog agenta `job next` napiše
+`<job folder>/context-<agent>.md` sa par lekcija za taj job i tog agenta, umjesto cijelog
+`factory/lessons.md`. `job rag status` ga pokaže, `job rag sync` (i svaki `job queue`) pošalje
+lekcije prihvaćene dok je bio ugašen. Sve radi i bez njega: agenti tad čitaju `factory/lessons.md`.
+
 ## Paralelne sesije i portovi
 
 Svaki job ima svoj worktree, granu, port (51000-51999, kao `--server.port`, nikad u kodu) i

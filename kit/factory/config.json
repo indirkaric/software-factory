@@ -93,6 +93,13 @@
       "cache_read": 0.01
     }
   },
+  "rag": {
+    "url": "http://localhost:50005/rag-service",
+    "enabled": "auto",
+    "collection": "factory-lessons",
+    "top_k": 8,
+    "timeout_seconds": 2
+  },
   "verify": {
     "mode": "full",
     "mode_by_risk": {},
