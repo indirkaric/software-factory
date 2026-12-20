@@ -430,10 +430,31 @@ def transcripts_dir():
 
 
 def prompt_text(line):
-    content = json.loads(line)["message"]["content"]
+    """The text of a transcript line's message; "" for a line without one (Claude Code also
+    writes entries such as metadata or snapshots that carry no message)."""
+    try:
+        msg = json.loads(line).get("message")
+    except (ValueError, AttributeError):
+        return ""
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if content is None:
+        return ""
     if isinstance(content, str):
         return content
     return " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+
+
+def first_prompt(f, limit=20):
+    """The prompt of a subagent transcript: the first of its first `limit` lines that carries
+    message text. Leaves `f` just past that line."""
+    for _ in range(limit):
+        line = f.readline()
+        if not line:
+            return ""
+        text = prompt_text(line)
+        if text:
+            return text
+    return ""
 
 
 def cost_usd(job):
@@ -449,8 +470,7 @@ def cost_usd(job):
     total = 0.0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
         with path.open() as f:
-            first = f.readline()
-            if not first or needle not in prompt_text(first):
+            if needle not in first_prompt(f):
                 continue
             usage_by_message = {}
             for line in f:
@@ -2402,8 +2422,7 @@ def rag_tokens():
         try:
             kind = json.loads(path.with_suffix(".meta.json").read_text()).get("agentType")
             with path.open() as f:
-                first = f.readline()
-                if not kind or not first or needle not in prompt_text(first):
+                if not kind or needle not in first_prompt(f):
                     continue
                 used, usage = False, {}
                 for line in f:
