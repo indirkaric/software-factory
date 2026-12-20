@@ -21,6 +21,7 @@ class FakeRag:
 
     def __init__(self):
         self.mode = "ok"            # ok | 500 | slow
+        self.no_content = False     # True: rag-service since #6 (upsert 204, empty search 204, no body)
         self.collection = True
         self.docs = {}              # source -> {title, content, metadata}
         self.requests = []          # (method, path, body)
@@ -67,6 +68,8 @@ class FakeRag:
                     old = fake.docs.get(body["source"])
                     status = "unchanged" if old == doc else "updated" if old else "created"
                     fake.docs[body["source"]] = doc
+                    if fake.no_content:
+                        return self.reply(204)
                     return self.reply(201 if status == "created" else 200,
                                       {"status": status, "id": "00000000-0000-0000-0000-000000000000",
                                        "source": body["source"], "chunk_count": 1})
@@ -78,6 +81,8 @@ class FakeRag:
                             for s, d in fake.docs.items()
                             if all(d["metadata"].get(k) == v for k, v in (body.get("filter") or {}).items())]
                     hits.sort(key=lambda h: -h["score"])
+                    if fake.no_content and not hits:
+                        return self.reply(204)
                     return self.reply(200, {"mode": body.get("mode"), "results": hits[:body.get("top_k", 5)]})
                 return self.reply(404, {"code": "NOT_FOUND"})
 
@@ -248,6 +253,56 @@ class Sync(RagCase):
         self.run_cmd(self.job.cmd_lessons, ["drop", "L1"])
         self.assertEqual(self.rag.docs["service/L1"]["metadata"]["status"], "dropped")
         self.assertTrue(self.stored()["L1"]["rag_synced"])
+
+
+class NoContent(RagCase):
+    """rag-service since indirkaric/rag-service#6: 204 with no body from the upsert and from a search
+    that matches nothing. Both are success."""
+
+    def setUp(self):
+        super().setUp()
+        self.rag.no_content = True
+
+    def test_upsert_204_is_synced(self):
+        self.lessons([self.lesson(1, "[builder] A.", status="proposed"), self.lesson(2, "[all] B.")])
+        out = self.run_cmd(self.job.cmd_lessons, ["accept", "L1"])
+        self.assertIn("rag: L1 synced", out)
+        self.assertTrue(self.stored()["L1"]["rag_synced"])
+        out = self.run_cmd(self.job.cmd_rag, ["sync"])
+        self.assertIn("rag: L2 synced", out)
+        self.assertNotIn("unsynced", out)
+        self.assertEqual(set(self.rag.docs), {"service/L1", "service/L2"})
+        self.assertIn("unsynced: 0", self.run_cmd(self.job.cmd_rag, ["status"]))
+
+    def test_queue_catch_up_with_204(self):
+        self.lessons([dict(self.lesson(1, "[builder] A."), rag_synced=False)])
+        with mock.patch.object(self.job, "gh_json", return_value=[]):
+            self.run_cmd(self.job.cmd_queue, "s1")
+        self.assertTrue(self.stored()["L1"]["rag_synced"])
+
+    def test_empty_search_is_no_lessons_not_a_fallback(self):
+        self.lessons([self.lesson(1, "[spec-writer] Only for the spec writer.")])
+        self.run_cmd(self.job.cmd_rag, ["sync"])
+        job = self.new_job(stage="build")
+        out = self.next()
+        self.assertEqual(self.lines(out, "BUILDER"), ["builder-001-thing"])
+        self.assertFalse([t for t in self.lines(out, "TELL") if "rag" in t])
+        self.assertIn("No lesson matches this job.", self.context(job).read_text())
+        self.assertEqual(self.saved(job)["rag"], {"context": 1, "fallback": 0, "lessons": 0})
+        self.assertTrue(self.job._rag["ok"], "an empty search never turns RAG off")
+        self.job.rag_context(self.job.load(job["id"]), "sf-spec-writer")  # same command, RAG still on
+        self.assertIn("(L1)", self.context(job, "spec-writer").read_text())
+
+    def test_one_empty_search_keeps_the_other_hits(self):
+        self.lessons([self.lesson(1, "[all] Thing applies to everyone.")])
+        self.run_cmd(self.job.cmd_rag, ["sync"])
+        job = self.new_job(stage="build")
+        self.next()
+        self.assertEqual(self.picked(self.context(job).read_text()),
+                         ["- [all] Thing applies to everyone. (L1)"])
+
+    def picked(self, text):
+        return [l for l in text.splitlines() if l.startswith("- ")]
 
 
 class Context(RagCase):
