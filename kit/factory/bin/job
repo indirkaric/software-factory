@@ -2187,7 +2187,8 @@ def cmd_stats():
 # <job folder>/context-<agent>.md, instead of all of factory/lessons.md. lessons.json stays the
 # source of truth; RAG is an index over it. Any failure (refused, timeout, non-2xx, odd JSON, no
 # collection) means no context file: the agents read factory/lessons.md, as without RAG. Nothing
-# here raises or blocks a job. rag-service has no delete-document endpoint: a dropped (or
+# here raises or blocks a job. A 204 (no body) is success: the upsert answers it always, a search
+# when nothing matches. rag-service has no delete-document endpoint: a dropped (or
 # promoted, then dropped) lesson is upserted again with metadata status "dropped", and searches
 # filter on status "accepted". The issue's text reaches rag-service only as a search query.
 
@@ -2279,7 +2280,8 @@ def rag_pending(items):
 
 
 def rag_push(items):
-    """Upsert these lessons.json entries; each gets rag_synced. [(id, created|updated|unchanged|unsynced)]."""
+    """Upsert these lessons.json entries; each gets rag_synced. [(id, synced|unsynced)]; an older
+    rag-service that answers with a body says created|updated|unchanged instead of synced."""
     if rag_conf()["enabled"] == "off":
         return []
     out = []
@@ -2288,7 +2290,9 @@ def rag_push(items):
         r = None
         if rag_available(create=True):
             r = rag_call("PUT", f"/v1/collections/{rag_conf()['collection']}/documents", rag_doc(x))
-            if not r or r[0] not in (200, 201) or not isinstance(r[1], dict):
+            if r and r[0] == 204:  # rag-service answers 204, no body, on create, update and unchanged
+                r = (204, {"status": "synced"})
+            elif not r or r[0] not in (200, 201) or not isinstance(r[1], dict):  # an older rag-service
                 rag_fail("not reachable" if not r else f"upsert answered {r[0]}")
                 r = None
         if r:
@@ -2372,6 +2376,8 @@ def rag_lessons(job, tag, accepted):
             "query": query, "top_k": int(c["top_k"]), "mode": "hybrid",
             "filter": {"kind": "lesson", "service": REPO.name, "scope": "service", "status": "accepted",
                        "agent": who}})
+        if r and r[0] == 204:  # nothing matches: no body, and not a failure
+            continue
         if not r or r[0] != 200 or not isinstance(r[1], dict) or not isinstance(r[1].get("results"), list):
             rag_fail("not reachable" if not r else f"search answered {r[0]}")
             return None
