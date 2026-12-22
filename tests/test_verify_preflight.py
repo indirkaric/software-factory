@@ -198,3 +198,36 @@ class DockerCpusTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeycloakInStack(unittest.TestCase):
+    """verify.auth keycloak (the default) needs a Keycloak in the stack the check runs in."""
+
+    def setUp(self):
+        self.v = load_verify("verify")
+
+    def problems(self, services, auth_cfg=None):
+        vcfg = {"infra": []} if auth_cfg is None else {"infra": [], "auth": auth_cfg}
+        with mock.patch.object(self.v, "VCFG", vcfg), mock.patch.object(self.v, "INFRA", []), \
+                mock.patch.object(self.v, "stack_dir", return_value=Path("/repo")), \
+                mock.patch.object(self.v.stack, "compose_files", return_value=["docker-compose.yml"]), \
+                mock.patch.object(self.v, "stack_config", return_value={"services": services}), \
+                mock.patch.object(self.v, "running_services", return_value=set()), \
+                mock.patch.object(self.v.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            return self.v.infra_problems()
+
+    def test_keycloak_without_one_in_the_stack_blocks(self):
+        problems = self.problems({"postgres": {"image": "postgres:17"}})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("runs no Keycloak", problems[0])
+
+    def test_keycloak_in_the_stack_is_fine(self):
+        self.assertEqual(self.problems({"auth": {"image": "quay.io/keycloak/keycloak:24.0.5"}}), [])
+
+    def test_a_keycloak_url_is_fine_without_one_in_the_stack(self):
+        self.assertEqual(self.problems({"postgres": {}}, {"provider": "keycloak", "url": "http://kc:8080"}), [])
+
+    def test_the_projects_own_login_needs_no_keycloak(self):
+        auth_cfg = {"provider": "token-endpoint", "service": "identity-service", "path": "/v1/auth/token",
+                    "users": {"admin": {"username": "admin", "password": "env:ADMIN_PASSWORD"}}}
+        self.assertEqual(self.problems({"postgres": {}}, auth_cfg), [])
