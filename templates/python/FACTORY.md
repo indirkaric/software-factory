@@ -9,7 +9,7 @@ Boot; in a Python service this page maps them. Your reply and file contracts don
 | Agent file says | In a Python service |
 |---|---|
 | Java/Spring Boot, the skeleton, `templates/java/...` | the service's own `CLAUDE.md` (from `templates/python/project/CLAUDE.md`); there is no skeleton and no skill files: CLAUDE.md is the whole rule set |
-| `mvn verify`, `factory/bin/mvn`, JaCoCo, checkstyle | `bash <main checkout>/factory/checks.sh` from the worktree: `ruff check`, `ruff format --check`, `pytest --cov=app --cov-fail-under=80`, plus the added-module-has-a-test check |
+| `mvn verify`, `factory/bin/mvn`, JaCoCo, checkstyle | `<main checkout>/factory/bin/checks start` then `… checks wait` from the worktree (runs checks.sh): `ruff check`, `ruff format --check`, `pytest --cov=app --cov-fail-under=80`, plus the added-module-has-a-test check |
 | a single test: `mvn -o test -Dtest=<Class>` | `.venv/bin/pytest tests/test_<module>.py -q` (checks.sh creates `.venv` in the worktree) |
 | `mvn dependency:go-offline` after a new dependency | add it to `pyproject.toml`; checks.sh reinstalls when pyproject.toml changed |
 | controller / service / repository / client / model classes | `app/api/`, `app/services/`, `app/repositories/`, `app/clients/`, `app/schemas/` + `app/models/` modules |

@@ -5,7 +5,8 @@
 Usage:
   gate <job-id>            write round-N/checks.md; exit 0 on PASS, 1 on FAIL
   gate <job-id> --merge    same, as round-N/merge-checks.md (job merge runs it)
-  gate --hook              builder Stop hook: run the checks once, exit 2 on failure
+  gate --hook              builder Stop hook: run the checks once (or reuse the builder's finished
+                           factory/bin/checks run on the same state), exit 2 on failure
 
 When an earlier round's gate passed on the same commit with the same checks.sh and config.json,
 the gate copies that checks.md (with a `REUSED FROM round-<N> (<sha>)` line) and passes at once.
@@ -25,7 +26,6 @@ branch modifies or deletes a file matching config.json `protected_paths`
 """
 
 import fnmatch
-import hashlib
 import json
 import subprocess
 import sys
@@ -69,11 +69,7 @@ def protected_changes(worktree):
 
 
 def checks_sha():
-    h = hashlib.sha1()
-    for f in (CHECKS, FACTORY / "checks-python.sh", FACTORY / "config.json"):
-        if f.exists():
-            h.update(f.read_bytes())
-    return h.hexdigest()
+    return checklog.checks_sha(FACTORY)
 
 
 def clean(worktree):
@@ -180,7 +176,11 @@ def hook():
     job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
     worktree = job["worktree"]
     commit = git(worktree, "rev-parse", "HEAD").strip()
-    code, log, seconds = run_checks(worktree)
+    done = checklog.finished(worktree, FACTORY)  # the builder's own background run, same state
+    if done and done["code"] not in KILLED:
+        code, log, seconds = done["code"], done["log"], done["seconds"]
+    else:
+        code, log, seconds = run_checks(worktree)
     if code != 0 and checklog.environment(log):  # a container didn't start: not the builder's fault
         code, log, seconds = run_checks(worktree)
     if job["round"] >= 1:

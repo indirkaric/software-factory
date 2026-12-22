@@ -100,6 +100,7 @@ FAKE_CHECKS = """#!/usr/bin/env bash
 # Replays the oldest queued run: <n>.log is the output, <n>.code the exit code.
 q="$(dirname "$0")/queue"
 next="$(ls "$q" | grep '\\.log$' | sort -n | head -1)"
+[ -f "$q/sleep" ] && sleep "$(cat "$q/sleep")"
 cat "$q/$next"; code="$(cat "$q/${next%.log}.code")"; rm "$q/$next" "$q/${next%.log}.code"
 echo run >> "$(dirname "$0")/runs"
 exit "$code"
@@ -125,7 +126,7 @@ class GateCase(unittest.TestCase):
         git(self.repo, "push", "-q", "origin", "main")
         self.factory = self.repo / "factory"
         (self.factory / "bin").mkdir(parents=True)
-        for name in ("gate", "checklog.py"):
+        for name in ("gate", "checklog.py", "checks"):
             shutil.copy(BIN / name, self.factory / "bin" / name)
         (self.factory / "config.json").write_text(json.dumps({"base_branch": "main", "protected_paths": []}))
         (self.factory / "checks.sh").write_text(FAKE_CHECKS)
@@ -231,6 +232,63 @@ class GateRerunTest(GateCase):
     def test_the_merge_gate_runs_once_more_on_the_environment_too(self):
         self.queue((1, CONTAINER_FAILURE), (0, "[INFO] BUILD SUCCESS\n"))
         self.assertEqual(0, self.gate("--merge")[0])
+        self.assertEqual(2, self.runs())
+
+
+class BackgroundChecksTest(GateCase):
+    """factory/bin/checks: the builder starts checks.sh in the background and polls it."""
+
+    def checks(self, *args):
+        res = subprocess.run([str(self.factory / "bin/checks"), *args], cwd=self.worktree,
+                             capture_output=True, text=True)
+        return res.returncode, res.stdout + res.stderr
+
+    def test_start_then_wait_until_pass(self):
+        (self.factory / "queue/sleep").write_text("3")
+        self.queue((0, "[INFO] BUILD SUCCESS\n"))
+        self.assertIn("CHECKS: STARTED", self.checks("start")[1])
+        self.assertIn("CHECKS: RUNNING", self.checks("start")[1], "one run at a time")
+        code, out = self.checks("wait", "1")
+        self.assertEqual((0, True), (code, out.startswith("CHECKS: RUNNING")), out)
+        code, out = self.checks("wait", "20")
+        self.assertEqual((0, True), (code, out.startswith("CHECKS: PASS")), out)
+        self.assertEqual(1, self.runs())
+
+    def test_a_failure_shows_the_cause(self):
+        self.queue((1, TEST_FAILURE))
+        self.checks("start")
+        code, out = self.checks("wait", "20")
+        self.assertEqual(1, code)
+        self.assertIn("CHECKS: FAIL", out)
+        self.assertIn("## Cause\n- Failing modules: `webhook-service`", out)
+
+    def test_wait_without_start(self):
+        self.assertIn("CHECKS: NONE", self.checks("wait", "1")[1])
+
+    def hook(self):
+        transcript = self.tmp / "transcript.jsonl"
+        transcript.write_text(json.dumps({"message": {"content": "Job: 001-x. Build it."}}) + "\n")
+        event = json.dumps({"agent_transcript_path": str(transcript)})
+        return subprocess.run([str(self.factory / "bin/gate"), "--hook"], input=event,
+                              capture_output=True, text=True).returncode
+
+    def test_the_stop_hook_and_the_gate_reuse_the_builders_finished_run(self):
+        self.queue((0, "[INFO] BUILD SUCCESS\n"))
+        self.checks("start")
+        self.assertIn("CHECKS: PASS", self.checks("wait", "20")[1])
+        self.assertEqual(0, self.hook())
+        self.assertEqual(0, self.gate()[0])
+        self.assertEqual(1, self.runs(), "one build for the builder, the hook and the gate")
+        self.assertIn("reused", self.checks_md())
+
+    def test_a_new_commit_after_the_run_is_built_again(self):
+        self.queue((0, "[INFO] BUILD SUCCESS\n"), (0, "[INFO] BUILD SUCCESS\n"))
+        self.checks("start")
+        self.checks("wait", "20")
+        (self.worktree / "b.txt").write_text("b\n")
+        git(self.worktree, "add", ".")
+        git(self.worktree, "commit", "-qm", "more")
+        self.assertEqual(0, self.hook())
         self.assertEqual(2, self.runs())
 
 
