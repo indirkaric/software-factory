@@ -1496,6 +1496,34 @@ def issue_deps(issue):
     return list(dict.fromkeys(out))
 
 
+def open_deps(issue, states=None):
+    """The issues this one depends on that are still open ("#12", "owner/repo#12"). states caches
+    {(repo or None, number): state} across calls."""
+    states = {} if states is None else states
+    deps = []
+    for repo, d in issue_deps(issue):
+        key = (repo, d)
+        if key not in states:
+            args = ["issue", "view", str(d), "--json", "state"] + (["-R", repo] if repo else [])
+            try:
+                states[key] = gh_json(*args)["state"]
+            except Refused:
+                states[key] = "UNKNOWN"
+        if states[key] == "OPEN":
+            deps.append(f"{repo}#{d}" if repo else f"#{d}")
+    return deps
+
+
+def deps_wait(out, job, what):
+    """A dependency added to the issue after the job started (or still open since): the job builds,
+    but its local check and its merge wait for it. True when it waits."""
+    deps = open_deps(fetch_issue(job["issue"]))
+    if deps:
+        out.add("WAIT", f"#{job['issue']} {job['id']}: depends on {', '.join(deps)} (still open); "
+                        f"{what} once it is closed")
+    return bool(deps)
+
+
 def cmd_queue(owner=None, only=None):
     """Rows in the order to start them. `mine` rows are jobs this session drives already;
     `resume` and `new` rows fit in the concurrency slots (resumes first); the rest show as
@@ -1518,31 +1546,14 @@ def cmd_queue(owner=None, only=None):
                 issues.append({"number": n, "title": i["title"], "body": i["body"]})
                 open_numbers.add(n)
         issues = [i for i in issues if i["number"] in set(only)]
-    states = {}
-
-    def open_deps(issue):
-        deps = []
-        for repo, d in issue_deps(issue):
-            key = (repo, d)
-            if key not in states:
-                if repo is None and d in open_numbers:
-                    states[key] = "OPEN"
-                else:
-                    args = ["issue", "view", str(d), "--json", "state"] + (["-R", repo] if repo else [])
-                    try:
-                        states[key] = gh_json(*args)["state"]
-                    except Refused:
-                        states[key] = "UNKNOWN"
-            if states[key] == "OPEN":
-                deps.append(f"{repo}#{d}" if repo else f"#{d}")
-        return deps
+    states = {(None, n): "OPEN" for n in open_numbers}
 
     mine_rows, running_rows, replied_rows, new_rows, other_rows = [], [], [], [], []
     for issue in sorted(issues, key=lambda i: i["number"]):
         n = issue["number"]
         j = jobs.get(n)
         if not j:
-            deps = open_deps(issue)
+            deps = open_deps(issue, states)
             if deps:
                 other_rows.append(("wait", n, "-", "-", f"depends on {', '.join(deps)}; starts once closed"))
             else:
@@ -2811,6 +2822,8 @@ def verify_mode(job):
 
 
 def step_verify(out, job, owner, state):
+    if deps_wait(out, job, "the local check runs"):
+        return
     if verify_mode(job) == "off":
         head = git(job, "rev-parse", "HEAD").stdout.strip()
         rd = round_dir(job)
@@ -2904,6 +2917,8 @@ def step_approve(out, job, owner, state):
         dispatch(job, key)
         spawn(out, job, "sf-approver", f"{prompt_header(job)} PR: #{job['pr']}. Final round: {job['round']}.",
               model=agent_model(job, "approver"))
+        return
+    if deps_wait(out, job, "it merges"):
         return
     root = task_root(job)
     if root and (root[0] != REPO or root[1] != job["id"]):

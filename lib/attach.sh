@@ -35,9 +35,16 @@ cp -R "$HERE/kit/factory/." "$TARGET/factory/"
 find "$TARGET/factory/bin" -name '__pycache__' -prune -exec rm -rf {} +
 chmod +x "$TARGET/factory/checks.sh" "$TARGET/factory/checks-python.sh" "$TARGET/factory/bin/"*
 
-python3 - "$TARGET/factory/config.json" "$BASE" "$KEEP" "$LANG_" <<'PY'
+# the compose services the repo defines itself ("-" when it has none or docker can't say)
+OWN="-"
+if compgen -G "$TARGET/docker-compose*.y*ml" >/dev/null || compgen -G "$TARGET/compose*.y*ml" >/dev/null; then
+  OWN="$(cd "$TARGET" && docker compose config --services 2>/dev/null | tr '\n' ' ')" || OWN="-"
+  [[ -n "${OWN// }" ]] || OWN="-"
+fi
+python3 - "$TARGET/factory/config.json" "$BASE" "$KEEP" "$LANG_" "$OWN" <<'PY'
 import json, sys
 path, base, keep, lang = sys.argv[1:5]
+own_services = set(sys.argv[5].split()) if len(sys.argv) > 5 and sys.argv[5] != "-" else None
 cfg = json.load(open(path))
 if keep:
     old = json.loads(keep)
@@ -49,6 +56,13 @@ if keep:
     # verify: the project's choices over the new defaults; risk never turns the check off any more
     v = {**cfg["verify"], **(old.get("verify") or {})}
     v.pop("mode_by_risk", None)
+    # the old default infra (the development stack's db/auth/aws) is not a project's choice: in a
+    # repo whose own compose files define none of them, the new default ([]) replaces it
+    if v.get("infra") == ["db", "auth", "aws"] and own_services is not None \
+            and not own_services & {"db", "auth", "aws"}:
+        v["infra"] = cfg["verify"]["infra"]
+        print("attach: config.json verify.infra was the old default [db, auth, aws], which this repo's "
+              "compose files don't define; reset to []")
     if "auth" not in (old.get("verify") or {}) and ("realm" in v or "client_id" in v):
         v["auth"] = {"provider": "keycloak", "realm": v.pop("realm", "factory"),
                      "client_id": v.pop("client_id", "factory-app")}

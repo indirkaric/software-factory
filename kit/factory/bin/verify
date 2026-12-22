@@ -558,7 +558,13 @@ def infra_problems():
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
         return ["docker isn't running, or this user can't reach it"]
     problems = auth.problems(VCFG)
-    defined = set((stack_config().get("services") or {}))
+    services = stack_config().get("services") or {}
+    defined = set(services)
+    a = auth.settings(VCFG)
+    if a["provider"] == "keycloak" and not a.get("url") \
+            and not any("keycloak" in str((d or {}).get("image") or "").lower() for d in services.values()):
+        problems.append(f"verify.auth is keycloak (the default), but {stack_dir()} runs no Keycloak: set "
+                        "config.json verify.auth to the project's own login (token-endpoint, api-key or none)")
     problems += [f"config.json verify.infra lists {s}, but {stack_dir()} defines no such compose service"
                  for s in INFRA if s not in defined]
     running = running_services()

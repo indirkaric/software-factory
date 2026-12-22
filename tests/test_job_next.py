@@ -155,6 +155,45 @@ class VerifyAndTasks(NextCase):
                 mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])):
             self.assertEqual(self.job.verify_mode(job), "full")
 
+    def depends_on_open_issue(self, open_=True):
+        issue = {**self.gh()["issue"], "body": "Depends on: #5"}
+        self.update_gh(issue=issue, issues={"5": {"number": 5, "state": "OPEN" if open_ else "CLOSED"}})
+
+    def test_a_dependency_added_after_the_start_holds_the_local_check(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        self.depends_on_open_issue()
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "verify")
+        self.assertEqual(self.lines(out, "SPAWN"), [])
+        self.assertIn("depends on #5 (still open)", " ".join(self.lines(out, "WAIT")))
+
+    def test_a_dependency_holds_the_check_even_when_it_is_off(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        self.depends_on_open_issue()
+        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "x"}}
+        with mock.patch.object(self.job, "CONFIG", cfg):
+            out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "verify")
+        self.assertIn("the local check runs once it is closed", " ".join(self.lines(out, "WAIT")))
+
+    def test_a_closed_dependency_lets_the_check_run(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        self.depends_on_open_issue(open_=False)
+        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "x"}}
+        with mock.patch.object(self.job, "CONFIG", cfg):
+            out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "approve")
+        self.assertNotIn("depends on", " ".join(self.lines(out, "WAIT")))
+
+    def test_an_open_dependency_holds_the_merge_of_an_approved_job(self):
+        job = self.new_job(stage="approve", round_=1, pr=7)
+        job["approved"] = self.head(job)
+        self.job.save(job)
+        self.depends_on_open_issue()
+        out = self.next()
+        self.assertEqual(self.lines(out, "RUN"), [])
+        self.assertIn("it merges once it is closed", " ".join(self.lines(out, "WAIT")))
+
     def test_a_python_service_is_checked_too(self):
         job = self.new_job(stage="verify", round_=1, pr=7)
         with mock.patch.object(self.job.services, "language", return_value="python"):

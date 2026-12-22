@@ -51,7 +51,7 @@ elif kind == "api" and "/actions/runs/" in verb:
 elif kind == "run" and verb == "view":
     out("")
 elif kind == "issue" and verb == "view":
-    out(state["issue"])
+    out(state.get("issues", {}).get(args[2], state["issue"]))
 elif kind == "pr" and verb == "view":
     out({k: pr.get(k) for k in opt("--json", "").split(",")})
 elif kind == "pr" and verb == "list":
