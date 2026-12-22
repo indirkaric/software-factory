@@ -93,6 +93,7 @@ def get(url):
 @unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
 class OwnStackInDocker(unittest.TestCase):
     COMPOSE = COMPOSE
+    PG_USER = "postgres"
 
     def setUp(self):
         # under home: a Docker VM (Rancher Desktop, Docker Desktop) shares it, often not /tmp
@@ -155,7 +156,7 @@ class OwnStackInDocker(unittest.TestCase):
         self.assertEqual("sfv_shop_001_x", get(api + "/db"), "its own empty database in the stack's Postgres")
         self.assertEqual("pong worker-v1", get(api + "/worker"), "the real callee, reached by its compose name")
         self.assertEqual("X-Factory-Check: admin", self.verify("001-x", "auth", "admin").stdout.strip())
-        dbs = run("docker", "compose", "-p", self.name, "exec", "-T", "db", "psql", "-U", "postgres", "-tAc",
+        dbs = run("docker", "compose", "-p", self.name, "exec", "-T", "db", "psql", "-U", self.PG_USER, "-d", "postgres", "-tAc",
                   "select datname from pg_database", cwd=self.repo).stdout.split()
         self.assertIn("sfv_shop_001_x", dbs)
         self.verify("001-x", "down")
@@ -180,6 +181,17 @@ class ProfiledOwnStackInDocker(OwnStackInDocker):
     the check still finds and boots them."""
     COMPOSE = COMPOSE.replace("  api:\n", "  api:\n    profiles: [services]\n") \
                      .replace("  worker:\n", "  worker:\n    profiles: [services]\n")
+
+
+
+@unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
+class OwnAdminUserInDocker(OwnStackInDocker):
+    """The stack's Postgres has its own admin user (POSTGRES_USER), not the image's `postgres`:
+    verify takes it from the compose environment, with no verify.postgres in config.json."""
+    PG_USER = "shop_admin"
+    COMPOSE = COMPOSE.replace("      POSTGRES_PASSWORD: postgres\n",
+                              "      POSTGRES_USER: shop_admin\n      POSTGRES_PASSWORD: postgres\n", 1) \
+                     .replace("pg_isready -U postgres", "pg_isready -U shop_admin", 1)
 
 
 DEV_COMPOSE = """name: %s

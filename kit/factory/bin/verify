@@ -76,8 +76,8 @@ FACTORY = REPO / "factory"
 CONFIG = json.loads((FACTORY / "config.json").read_text())
 BASE = CONFIG.get("base_branch", "main")
 VCFG = CONFIG.get("verify", {})
-PG = VCFG.get("postgres", {"user": "postgres", "password": "postgres"})
-MONGO = VCFG.get("mongo", {"user": "root", "password": "root"})
+PG = {"user": "postgres", "password": "postgres"}  # the image defaults; see admin()
+MONGO = {"user": "root", "password": "root"}
 PORTS = VCFG.get("ports", [51000, 51999])
 MAX_MINUTES = VCFG.get("max_minutes", 45)
 BOOT_SECONDS = VCFG.get("boot_seconds", 300)
@@ -479,12 +479,38 @@ def release(path, lease):
     path.unlink(missing_ok=True)
 
 
+def service_env(svc):
+    """The environment of the stack's compose service svc, as a dict."""
+    env = ((stack_config().get("services") or {}).get(svc) or {}).get("environment") or {}
+    if isinstance(env, list):
+        env = dict(e.split("=", 1) for e in env if "=" in e)
+    return {k: v for k, v in env.items() if v is not None}
+
+
+def admin(svc, kind):
+    """The admin credentials of the stack's database service svc: config.json verify.postgres /
+    verify.mongo when set, else what the service's own compose environment creates
+    (POSTGRES_USER, MONGO_INITDB_ROOT_*), else the images' defaults."""
+    configured = VCFG.get(kind)
+    if configured:
+        return configured
+    env = service_env(svc)
+    if kind == "postgres":
+        return {"user": env.get("POSTGRES_USER") or PG["user"],
+                "password": env.get("POSTGRES_PASSWORD") or PG["password"]}
+    return {"user": env.get("MONGO_INITDB_ROOT_USERNAME") or MONGO["user"],
+            "password": env.get("MONGO_INITDB_ROOT_PASSWORD") or MONGO["password"]}
+
+
 def psql(svc, sql, check=True, *flags):
-    return compose("exec", "-T", svc, "psql", "-U", PG["user"], *flags, "-v", "ON_ERROR_STOP=1", "-c", sql, check=check)
+    # the maintenance database `postgres` always exists, whatever POSTGRES_DB the project creates
+    return compose("exec", "-T", svc, "psql", "-U", admin(svc, "postgres")["user"], "-d", "postgres", *flags,
+                   "-v", "ON_ERROR_STOP=1", "-c", sql, check=check)
 
 
 def mongosh(svc, js, check=True):
-    return compose("exec", "-T", svc, "mongosh", "--quiet", "-u", MONGO["user"], "-p", MONGO["password"],
+    m = admin(svc, "mongo")
+    return compose("exec", "-T", svc, "mongosh", "--quiet", "-u", m["user"], "-p", m["password"],
                    "--authenticationDatabase", "admin", "--eval", js, check=check)
 
 
