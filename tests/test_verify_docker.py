@@ -181,6 +181,21 @@ class OwnStackInDocker(unittest.TestCase):
         self.assertEqual("api-v2", get(api + "/"))
         self.verify("001-x", "down")
 
+    def test_fault_causes_a_real_outage_and_down_lifts_it(self):
+        out = self.verify("001-x", "up").stdout
+        api = [l for l in out.splitlines() if l.startswith("APP: api")][0].split()[3]
+        self.assertIn("FAULT: worker (run) stop", self.verify("001-x", "fault", "worker", "stop").stdout)
+        self.assertNotIn("pong", get(api + "/worker"), "the callee is really down")
+        self.verify("gc")
+        self.assertIn("worker", self.verify("ps").stdout, "gc keeps an app stopped on purpose")
+        self.assertIn("(lifted)", self.verify("001-x", "fault", "worker", "start").stdout)
+        self.assertEqual("pong worker-v1", get(api + "/worker"))
+        self.assertIn("FAULT: db (stack) pause", self.verify("001-x", "fault", "db", "pause").stdout)
+        self.assertIn("db: unpause (fault lifted)", self.verify("001-x", "down").stdout)
+        paused = run("docker", "compose", "-p", self.name, "ps", "--status", "paused", "--services",
+                     cwd=self.repo, check=False).stdout.split()
+        self.assertEqual([], paused)
+
     def test_a_service_without_a_dockerfile_is_not_runnable(self):
         (self.wt / "api/Dockerfile").unlink()
         run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "no dockerfile", cwd=self.wt)
@@ -250,6 +265,10 @@ class DevRepoInDocker(OwnStackInDocker):
 
     @unittest.skip("restart doesn't depend on the layout; the own-stack classes cover it")
     def test_restart_gives_one_app_a_value_the_flow_created(self):
+        pass
+
+    @unittest.skip("fault doesn't depend on the layout; the own-stack classes cover it")
+    def test_fault_causes_a_real_outage_and_down_lifts_it(self):
         pass
 
     def setUp(self):

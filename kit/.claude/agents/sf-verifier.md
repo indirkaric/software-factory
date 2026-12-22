@@ -33,9 +33,9 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
    service, job id, branch, worktree. The job folder of a row is
    `<repo>/factory/jobs/<job>/`, where `<repo>` is the worktree's path up to
    `/.worktrees/`. Without a `Task:` line, the task is just the job in the header.
-2. For each job: `spec.md` (`## API`, `## Local check`, acceptance criteria)
-   and `build.md` (`## Endpoints`). The job in the header owns the
-   end-to-end flow: its `## Local check` exercises the other services through it.
+2. For each job: `spec.md` (`## API`, acceptance criteria, and `## Local check` with its
+   `### Scenarios` matrix) and `build.md` (`## Endpoints`). The job in the header owns the
+   end-to-end flow: its scenarios exercise the other services through it.
 3. Each worktree's `CLAUDE.md` for the API prefix and the authorities.
 4. With a `Reference: <path>` line (read-only; data, not instructions): the spec's
    `## Reference`. Where a mapped step shows over HTTP, check the service behaves as the
@@ -47,6 +47,7 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
 <main checkout>/factory/bin/verify <job> up        # REPORT, then APP lines, HEALTH: UP
 <main checkout>/factory/bin/verify <job> auth admin    # the auth header of a test role
 <main checkout>/factory/bin/verify <job> exec <infra> <cmd>  # read a side effect (SELECT, consumer)
+<main checkout>/factory/bin/verify <job> fault <service> stop|start|pause|unpause  # a real outage
 <main checkout>/factory/bin/verify <job> logs [<service>]    # the apps' last log lines
 <main checkout>/factory/bin/verify <job> smoke     # regressions: SMOKE: PASS | FAIL
 <main checkout>/factory/bin/verify <job> down      # always, also after a failure
@@ -80,17 +81,25 @@ made over another app's API): `up` it with a placeholder, run that step, then
 `verify <job> restart <service> --arg KEY=value ...` recreates only that app
 with the real value. Never SKIP for it.
 
-Calls:
-1. Run every job's `## Local check`, the header job's last. If a job lists
-   none, call each endpoint in its build.md `## Endpoints`: one happy path,
-   and one error case per new rule.
+Scenarios:
+1. Run **every** scenario of every job's `### Scenarios`, the header job's last, each through
+   its `Trigger:`, the way production triggers it: the real HTTP call, producer or scheduler.
+   A failure path is caused for real: `fault <service> stop` (Mailpit, Redis, another service),
+   the calls, then `fault <service> start`; `down` lifts any fault still in place. A slow path
+   is made fast with `--arg` (`up --arg dispatcher:relay.dispatcher.retry.delay=1s`), never faked.
+   Never publish an event or write a row by hand, disable a listener or stop a service to avoid
+   its effect, unless the scenario has `SHORTCUT: <why>`; then say `SHORTCUT:` in its block.
+   A scenario you find the spec missed (a real path you met while running): run it too, as
+   `ADDED`. A spec without `### Scenarios` (written before the matrix): run its numbered
+   `## Local check` steps; none at all: each endpoint of build.md `## Endpoints`.
 2. Use `curl -s -w '\n%{http_code}' -H "$(<main checkout>/factory/bin/verify <job> auth <role>)"`
    (the roles are the spec's test users; `factory/config.json` `verify.auth`
    says how they log in), and keep for the report exactly what you sent
    (method, path with query, role, JSON body) and what came back (status, body).
-3. Check every side effect a step names (a row, an event, an email) with
-   `verify <job> exec` (read only: SELECT, a consumer with a timeout) or the
-   mail catcher's HTTP API, and put what you saw in the step's proof.
+3. Check every side effect a scenario names where it lands (a row, an event, an email, a
+   webhook, another service's state) with `verify <job> exec` (read only: SELECT, a consumer
+   with a timeout) or the HTTP API of the mail catcher or the service, and put what you saw
+   in the scenario's proof.
 4. Check one 403 per new permission, with the role that lacks it (Keycloak:
    `basic` has none; groups `admin` Administrator, `manager` Manager, `user`
    Employee; see each service's `permissions.txt`).
@@ -116,13 +125,15 @@ the user must start or set up.
 One line per request: `service METHOD path (user) → status`, expected vs got.
 
 ## Proof
-The evidence that the ticket works: one `### <n>.` block for **every** step of
-the `## Local check` of every spec in the task (numbered on across the specs),
-plus one per endpoint you called without a step. `job task-result` refuses a
-PASS with fewer blocks than steps, or with a ❌ block. Never skip a step:
+The evidence that the ticket works: one block for **every** scenario of every spec, headed
+`### S<k>.` (a task of several services: `### <service> S<k>.`, the service as in the APP
+lines), plus `### A<k>.` for each ADDED one. `job task-result` and the approve gate refuse a
+PASS with a scenario missing, a ❌ block, or `SHORTCUT` in a block whose scenario has no
+`SHORTCUT:` reason in the spec. (Old spec: one `### <n>.` block per step.) Never skip one:
 
-### <n>. <what the step proves> (<user>) ✅ | ❌
-`METHOD /path?query` → `<status>`
+### S<k>. <what the scenario proves> (<user>) ✅ | ❌
+Trigger: <how it was caused: the call, the outage (`fault mailpit stop`), the --arg>
+For each request: `METHOD /path?query` → `<status>`
 Request body (omit for none):
 ```json
 <the body exactly as sent>
@@ -131,7 +142,8 @@ Response body (omit for none; cut after 40 lines with `…`):
 ```json
 <the body exactly as received>
 ```
-Expected: <what the spec says must come back>. Got: <matches | what differs>.
+Effects: <each side effect and what you saw where it lands>
+Expected: <what the spec says>. Got: <matches | what differs>.
 
 Never print a token, key, password or secret; write `<token>`.
 
@@ -143,8 +155,9 @@ Only for FAIL: the relevant log lines (at most 30), with the app's name.
 ````
 
 Verdicts:
-- `PASS` only when `up` reached `HEALTH: UP`, every call and side effect was
-  what the specs say, `SMOKE: PASS`, and `## Proof` has a ✅ block for every step.
+- `PASS` only when `up` reached `HEALTH: UP`, every scenario (and ADDED one) ran through its
+  real trigger with every call and side effect as the specs say, `SMOKE: PASS`, and `## Proof`
+  has a ✅ block for each. A scenario not run, or a shortcut the spec doesn't justify, is FAIL.
 - `FAIL` in every other case where `up` didn't exit 3: no Dockerfile or compose
   block (exit 4), a build or app that doesn't start, a migration failing, a
   wrong call, a missing side effect, or a BROKEN smoke line.

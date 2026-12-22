@@ -196,6 +196,32 @@ class DockerCpusTest(unittest.TestCase):
         self.assertEqual("PREFLIGHT: OK\n", self.warned(None))
 
 
+class AuthFallbackTest(unittest.TestCase):
+    """`verify <job> auth` reaches the login service of this task's run while it runs, and the
+    stack's once the run is gone: never another task's run, never an app that stopped."""
+
+    def setUp(self):
+        self.v = load_verify()
+        lease = {"service": "identity", "task": "svc/001-x", "port": 51001, "project": "sfv-x"}
+        self.leases = [(Path("/x"), lease)]
+
+    def url(self, tid, alive=True, listening=True):
+        with mock.patch.object(self.v, "leases", return_value=self.leases), \
+                mock.patch.object(self.v, "alive", return_value=alive), \
+                mock.patch.object(self.v, "port_busy", return_value=listening), \
+                mock.patch.object(self.v, "published_ports", return_value=[50002]):
+            return self.v.base_url("identity", tid)
+
+    def test_this_tasks_run_while_it_runs(self):
+        self.assertEqual("http://localhost:51001", self.url("svc/001-x"))
+
+    def test_the_stack_once_the_run_is_gone(self):
+        self.assertEqual("http://localhost:50002", self.url("svc/001-x", alive=False))
+        self.assertEqual("http://localhost:50002", self.url("svc/001-x", listening=False))
+        self.assertEqual("http://localhost:50002", self.url(None))
+        self.assertEqual("http://localhost:50002", self.url("svc/002-other"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -13,6 +13,20 @@ sys.path.insert(0, str(ROOT / "kit/factory/bin"))
 import services  # noqa: E402
 
 
+SPEC = """# Spec
+
+## Acceptance criteria
+1. It works.
+
+## Local check
+### Scenarios
+S1. [happy] it works end to end → AC 1
+
+## Other services
+none
+"""
+
+
 class NextCase(FactoryCase):
     def next(self, job_id="001-thing", owner="s1"):
         _, out, err = self.quiet(self.job.cmd_next, self.job.load(job_id), owner)
@@ -44,6 +58,11 @@ class IntakeToBuild(NextCase):
         self.assertEqual(self.saved(job)["agents"]["reviewers"], {"code": "haiku"})
 
         self.write(job, "spec.md", "# Spec\n\n## Other services\nnone\n")
+        out = self.next()
+        self.assertEqual(self.saved(job)["stage"], "spec")  # no scenario matrix: back to the writer
+        self.assertIn("no `### Scenarios` matrix", self.lines(out, "PROMPT")[0])
+
+        self.later(self.write(job, "spec.md", SPEC))
         out = self.next()
         self.assertEqual(self.saved(job)["stage"], "build")
         self.assertEqual(self.lines(out, "BUILDER"), ["builder-001-thing model=sonnet"])  # low risk
@@ -120,40 +139,14 @@ class BuildToVerify(NextCase):
 
 
 class VerifyAndTasks(NextCase):
-    def test_risk_never_turns_the_local_check_off(self):
+    def test_a_verify_off_config_no_longer_skips_the_check(self):
         job = self.new_job(stage="verify", round_=1, pr=7)
-        job["intake"] = {"risk": "low", "surfaces": []}
-        cfg = {**self.job.CONFIG, "verify": {"mode": "full", "mode_by_risk": {"low": "off"}}}
-        with mock.patch.object(self.job, "CONFIG", cfg):
-            self.assertEqual(self.job.verify_mode(job), "full")
-
-    def test_off_without_a_reason_is_still_full(self):
-        job = self.new_job(stage="verify", round_=1, pr=7)
-        cfg = {**self.job.CONFIG, "verify": {"mode": "off"}}
-        with mock.patch.object(self.job, "CONFIG", cfg):
-            self.assertEqual(self.job.verify_mode(job), "full")
-
-    def test_off_with_a_reason_goes_to_the_approver_and_warns(self):
-        job = self.new_job(stage="verify", round_=1, pr=7)
-        job["intake"] = {"risk": "high", "surfaces": []}
-        self.job.save(job)
-        self.write(job, "intake.md", "DECISION: ACCEPT\nRISK: high\nSURFACES: none\n\nok\n")
         cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "a CLI tool, nothing to serve"}}
         with mock.patch.object(self.job, "CONFIG", cfg):
             out = self.next()
-        self.assertEqual(self.saved(job)["stage"], "approve")
-        self.assertEqual(self.lines(out, "SPAWN"), ["sf-approver"])
-        self.assertIn("WARNING, no local check", " ".join(self.lines(out, "TELL")))
-        verify = (self.job.round_dir(job) / "verify.md").read_text()
-        self.assertTrue(verify.startswith("VERIFY: OFF"))
-        self.assertIn("a CLI tool, nothing to serve", verify)
-
-    def test_verify_off_never_applies_to_a_task_across_services(self):
-        job = self.new_job(stage="verify", round_=1, pr=7)
-        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "x"}}
-        with mock.patch.object(self.job, "CONFIG", cfg), \
-                mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])):
-            self.assertEqual(self.job.verify_mode(job), "full")
+        self.assertEqual(self.saved(job)["stage"], "verify")
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-verifier"])
+        self.assertFalse((self.job.round_dir(job) / "verify.md").exists())
 
     def depends_on_open_issue(self, open_=True):
         issue = {**self.gh()["issue"], "body": "Depends on: #5"}
@@ -167,22 +160,11 @@ class VerifyAndTasks(NextCase):
         self.assertEqual(self.lines(out, "SPAWN"), [])
         self.assertIn("depends on #5 (still open)", " ".join(self.lines(out, "WAIT")))
 
-    def test_a_dependency_holds_the_check_even_when_it_is_off(self):
-        job = self.new_job(stage="verify", round_=1, pr=7)
-        self.depends_on_open_issue()
-        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "x"}}
-        with mock.patch.object(self.job, "CONFIG", cfg):
-            out = self.next()
-        self.assertEqual(self.saved(job)["stage"], "verify")
-        self.assertIn("the local check runs once it is closed", " ".join(self.lines(out, "WAIT")))
-
     def test_a_closed_dependency_lets_the_check_run(self):
         job = self.new_job(stage="verify", round_=1, pr=7)
         self.depends_on_open_issue(open_=False)
-        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "x"}}
-        with mock.patch.object(self.job, "CONFIG", cfg):
-            out = self.next()
-        self.assertEqual(self.saved(job)["stage"], "approve")
+        out = self.next()
+        self.assertEqual(self.lines(out, "SPAWN"), ["sf-verifier"])
         self.assertNotIn("depends on", " ".join(self.lines(out, "WAIT")))
 
     def test_an_open_dependency_holds_the_merge_of_an_approved_job(self):
@@ -193,19 +175,6 @@ class VerifyAndTasks(NextCase):
         out = self.next()
         self.assertEqual(self.lines(out, "RUN"), [])
         self.assertIn("it merges once it is closed", " ".join(self.lines(out, "WAIT")))
-
-    def test_a_python_service_is_checked_too(self):
-        job = self.new_job(stage="verify", round_=1, pr=7)
-        with mock.patch.object(self.job.services, "language", return_value="python"):
-            self.assertEqual(self.job.verify_mode(job), "full")
-
-    def test_a_task_with_a_java_service_is_checked_in_full(self):
-        job = self.new_job(stage="verify", round_=1, pr=7)
-        members = [("pricing", self.tmp / "pricing", job), ("billing", self.tmp / "billing", job)]
-        with mock.patch.object(self.job, "task_members", return_value=members), \
-                mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])), \
-                mock.patch.object(self.job.services, "language", side_effect=["python", "java"]):
-            self.assertEqual(self.job.verify_mode(job), "full")
 
     def test_a_found_service_is_linked_without_asking(self):
         job = self.new_job(stage="spec", round_=0)

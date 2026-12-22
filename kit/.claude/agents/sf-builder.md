@@ -40,8 +40,7 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
    - The operator started this job, which authorizes you to commit and push
      **this job's branch only**. Still no `docker`, no stack changes, no other
      branch, no other repo.
-   - Instead of `## TREBA ODLUKA`, write `STATUS: BLOCKED` in build.md. Instead
-     of handing `## KLASE ZA TESTOVE` to a test writer, you write the tests.
+   - `## TREBA ODLUKA` → `STATUS: BLOCKED` in build.md; `## KLASE ZA TESTOVE` → you write the tests.
 2. `<job folder>/spec.md`: what to build. The acceptance criteria are your test
    plan. `issue.md` and `intake.md` are background; the spec is what you build.
    Start from its `## Files to touch`: open those files and the `example`
@@ -106,10 +105,11 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
 - Every feature must work when the service runs: after the reviews the factory
   builds your branch in Docker with the service's own Dockerfile and compose block
   (the task's other services and their callers too), next to the real
-  infrastructure, and calls the spec's `## Local check`. A service without a
-  Dockerfile or compose block (`UP: NOT RUNNABLE` in verify.md) gets them in this job,
-  like the other ones of the stack. Configuration the app needs at startup goes in
-  `application.yaml` (or the compose block's environment) with a working local default.
+  infrastructure, and runs every scenario of the spec's `### Scenarios` for real. A review
+  that asks for a missing scenario: append that `S<k>.` row to spec.md's `### Scenarios` (the
+  one edit to spec.md you make) and make the code pass it. No Dockerfile or compose block
+  (`UP: NOT RUNNABLE`): add them in this job. Startup configuration goes in `application.yaml`
+  (or the compose block's environment) with a working local default.
 - Markdown files you write or change stay under 200 lines.
 - Make the simplest change that fully meets the spec: no fallbacks, hidden defaults or extras. Never change a port or base URI to pass the local check.
 - Never modify or delete an existing file that matches `protected_paths` in

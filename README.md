@@ -10,9 +10,10 @@ LocalStack and call the endpoints**, and merge the pull request once GitHub Acti
 You decide only what the agents escalate.
 
 Every ticket is tested, never skipped: unit tests for every class with logic and a green
-`mvn verify` are the gate, and the local check writes a **proof** — for each step of the spec,
-the request body sent and the status and response body that came back — which the factory
-posts on the pull request and shows you before approval.
+`mvn verify` are the gate, and the local check runs the spec's **scenario matrix** (happy path,
+every failure path caused for real, edge cases, forbidden transitions, 401/403, side effects)
+and writes a **proof** per scenario — the trigger, the requests, the responses and each side
+effect — which the factory posts on the pull request; no merge until every scenario is ✅.
 
 It also **creates new projects** with one command:
 

@@ -9,9 +9,10 @@ LocalStackom i pozovu endpointe**, i mergaju pull request kad je GitHub Actions 
 odlučuješ samo ono što agenti eskaliraju.
 
 Svaki tiket se testira, bez izuzetka: unit testovi za svaku klasu s logikom i zelen `mvn verify`
-su uslov (gate), a lokalna provjera piše **dokaz** — za svaki korak iz specifikacije poslani
-request body i vraćeni status i response body — koji factory objavi na pull requestu i pokaže
-ti prije odobrenja.
+su uslov (gate), a lokalna provjera pokreće **matricu scenarija** iz specifikacije (happy path,
+svaki failure path izazvan stvarno, edge slučajevi, zabranjeni prelazi, 401/403, side efekti) i
+piše **dokaz** po scenariju — okidač, requeste, odgovore i svaki side efekt — koji factory objavi
+na pull requestu; nema merge-a dok svi scenariji nisu ✅.
 
 Pravi i **nove projekte** jednom naredbom:
 

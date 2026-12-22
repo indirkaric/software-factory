@@ -101,8 +101,6 @@
     "timeout_seconds": 2
   },
   "verify": {
-    "mode": "full",
-    "off_reason": "",
     "stack": "auto",
     "infra": [],
     "auth": {

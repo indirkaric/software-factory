@@ -28,7 +28,8 @@ Boot; in a Python service this page maps them. Your reply and file contracts don
 
 Exactly as for Java: `factory/bin/verify` builds the service from the job branch with its own
 `Dockerfile` and compose block (`docker-compose.yml` here, or the development repo's), runs it
-next to the real infrastructure, and `sf-verifier` calls the spec's `## Local check` over HTTP.
+next to the real infrastructure, and `sf-verifier` runs every scenario of the spec's
+`### Scenarios` matrix through its real trigger (`verify <job> fault` for outages).
 The health check is `/<name>/health`; the OpenAPI document `/<name>/openapi.json`. A database
 URL in the compose environment or a `Settings` default (`postgresql+asyncpg://…`) points the
 changed service at an empty database of its own.

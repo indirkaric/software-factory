@@ -139,8 +139,8 @@ Merge ide tek kad je i GitHub Actions zelen.
 Otvori drugu Claude Code sesiju u istom servisu i pokreni drugi tiket. Svaki job ima svoj
 worktree (`.worktrees/<job>`) i granu (`factory/<job>`); sesija zauzme job, druga ga preskoči.
 Lokalna provjera svakom jobu da svoj port (51000+) i svoju bazu, a poslije sve ugasi
-(`factory/bin/verify ps` pokaže šta radi, `verify gc` počisti). Provjera se ne preskače ni za
-low risk; isključuje se samo cijelom projektu: `"verify": {"mode": "off", "off_reason": "..."}`.
+(`factory/bin/verify ps` pokaže šta radi, `verify gc` počisti). Provjera se nikad ne isključuje:
+spec ima matricu scenarija (`### Scenarios`, svaki AC pokriven), a merge ide samo kad su svi ✅.
 
 ### D5b. Nova permisija
 
