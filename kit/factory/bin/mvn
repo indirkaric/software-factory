@@ -8,25 +8,42 @@ run Maven in the same worktree. Two runs at once break each other (`mvn clean`
 can't delete target/ while the other run writes to it), so every run takes an
 exclusive lock in the worktree's git dir (outside the tree, so `git status` stays
 clean) and waits for the one before it.
+
+With FACTORY_DOCKER_LOCK=1 (checks.sh sets it) the run also takes the Docker host's lock
+(~/.cache/software-factory/docker.lock), after the worktree's: one Testcontainers-heavy build at a
+time on the host, since parallel suites make containers time out in modules no job touched.
 """
 
 import fcntl
 import os
+from pathlib import Path
 import subprocess
 import sys
+
+
+def lock(path, waiting):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"factory/bin/mvn: {waiting}; waiting for it", file=sys.stderr, flush=True)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    os.set_inheritable(fd, True)  # mvn holds the lock until it exits
+
+
+def docker_lock_path():
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "software-factory"
+    cache.mkdir(parents=True, exist_ok=True)
+    return str(cache / "docker.lock")
 
 
 def main(argv):
     res = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True, text=True)
     if res.returncode != 0:
         os.execvp("mvn", ["mvn", *argv])  # not in a git checkout: nothing to share
-    fd = os.open(os.path.join(res.stdout.strip(), "factory-mvn.lock"), os.O_WRONLY | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("factory/bin/mvn: another Maven run in this worktree; waiting for it", file=sys.stderr)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-    os.set_inheritable(fd, True)  # mvn holds the lock until it exits
+    lock(os.path.join(res.stdout.strip(), "factory-mvn.lock"), "another Maven run in this worktree")
+    if os.environ.get("FACTORY_DOCKER_LOCK") == "1":
+        lock(docker_lock_path(), "another job's checks use Docker (the Docker lock)")
     os.execvp("mvn", ["mvn", *argv])
 
 

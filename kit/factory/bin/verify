@@ -515,9 +515,31 @@ def infra_problems():
     return problems
 
 
+MIN_DOCKER_CPUS = 4
+
+
+def docker_cpus():
+    """The Docker engine's CPU count, or None when docker doesn't answer."""
+    try:
+        r = subprocess.run(["docker", "info", "--format", "{{.NCPU}}"], capture_output=True, text=True, timeout=20)
+        return int(r.stdout.strip()) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def docker_warnings():
+    cpus = docker_cpus()
+    if cpus is not None and cpus < MIN_DOCKER_CPUS:
+        return [f"the Docker engine has {cpus} CPUs; Testcontainers suites time out below "
+                f"{MIN_DOCKER_CPUS} (Rancher Desktop's default VM has 2): give its VM {MIN_DOCKER_CPUS} or more"]
+    return []
+
+
 def preflight(job_id=None):
     """Can a local check run now? Exit 0 with PREFLIGHT: OK, else exit 3 with the reasons.
-    With a job: also every service its task's specs REQUIRE runs a new enough image."""
+    With a job: also every service its task's specs REQUIRE runs a new enough image.
+    `WARN: <text>` lines after the first line: worth fixing, but nothing waits for them."""
+    warnings = docker_warnings()
     problems = infra_problems()
     needs = []
     if job_id and not problems:
@@ -530,8 +552,12 @@ def preflight(job_id=None):
             print(f"- {p}")
         for n in needs:
             print(f"NEEDS: {n}")
+        for w in warnings:
+            print(f"WARN: {w}")
         sys.exit(3)
     print("PREFLIGHT: OK")
+    for w in warnings:
+        print(f"WARN: {w}")
 
 
 def infra_up():

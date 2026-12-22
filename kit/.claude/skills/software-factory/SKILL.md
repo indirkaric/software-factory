@@ -69,6 +69,7 @@ user names) or on GitHub (cloned once into `~/.cache/software-factory/repos/`).
 
 1. `factory/bin/verify preflight`; BLOCKED → tell the user why in one line (jobs still run; the
    local check needs it fixed, and the factory rebuilds stale or stopped services by itself).
+   Each `WARN:` line (a small Docker VM) → tell the user too, in one line; nothing waits for it.
 2. `job plan [<n> ...]`. `PLAN: needed …` → spawn `sf-planner` with the text after `spawn
    sf-planner: `, wait for it, then `job plan record`: tell the user the `ORDER:` lines in one
    short list; each `ASK:` becomes a question (see **Questions**).

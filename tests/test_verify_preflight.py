@@ -177,5 +177,24 @@ class PreflightTest(unittest.TestCase):
             {"service": "identity", "commit": self.c1[:9], "probe": "/identity/v1/users/{id}", "note": "PR #4"},
             {"service": "identity", "commit": self.c2, "probe": None, "note": None}], reqs)
 
+class DockerCpusTest(unittest.TestCase):
+    def warned(self, cpus):
+        v = load_verify()
+        out = io.StringIO()
+        with mock.patch.object(v, "infra_problems", return_value=[]), \
+                mock.patch.object(v, "docker_cpus", return_value=cpus), contextlib.redirect_stdout(out):
+            v.preflight()
+        return out.getvalue()
+
+    def test_a_small_docker_vm_is_a_warning_not_a_block(self):
+        out = self.warned(2)
+        self.assertTrue(out.startswith("PREFLIGHT: OK\n"), out)
+        self.assertIn("WARN: the Docker engine has 2 CPUs", out)
+
+    def test_four_cpus_or_more_say_nothing(self):
+        self.assertEqual("PREFLIGHT: OK\n", self.warned(8))
+        self.assertEqual("PREFLIGHT: OK\n", self.warned(None))
+
+
 if __name__ == "__main__":
     unittest.main()

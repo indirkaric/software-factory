@@ -25,7 +25,13 @@ fi
 
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
+# One test run at a time on this Docker host, whatever the job (Testcontainers time out otherwise).
+DOCKER_LOCK="${XDG_CACHE_HOME:-$HOME/.cache}/software-factory/docker.lock"
+mkdir -p "$(dirname "$DOCKER_LOCK")"
+exec 8>"$DOCKER_LOCK"
+flock -n 8 || { echo "checks: another job's checks use Docker; waiting for the Docker lock" >&2; flock 8; }
 .venv/bin/pytest -p no:cacheprovider --cov=app --cov-report=term-missing --cov-fail-under=80
+flock -u 8
 
 # Tests ship with the code: every module with logic the branch adds under app/ needs its
 # tests/test_<module>.py (anywhere under tests/). Package markers, schemas, models and settings
