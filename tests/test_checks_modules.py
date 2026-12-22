@@ -130,6 +130,23 @@ class ModuleChecksTest(ChecksCase):
         self.assertIn("JaCoCo minimum 0.50 is below 0.80", out)
 
 
+class DockerLockTest(ChecksCase):
+    def test_two_jobs_run_their_builds_one_after_the_other(self):
+        slow = '#!/bin/sh\necho "start $(date +%s.%N)" >> "$FAKE_MVN_LOG"\nsleep 1\n' \
+               'echo "end $(date +%s.%N)" >> "$FAKE_MVN_LOG"\n'
+        (self.tmp / "bin/mvn").write_text(slow)
+        self.main_then_branch(self.multi(), {"dispatcher/x.txt": "x"})
+        other = self.tmp / "other"
+        git(self.repo, "worktree", "add", "-q", "-b", "other", str(other))
+        runs = [subprocess.Popen(["bash", str(CHECKS)], cwd=cwd, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True) for cwd in (self.repo, other)]
+        outs = [r.communicate()[0] for r in runs]
+        self.assertEqual([0, 0], [r.returncode for r in runs], outs)
+        events = [l.split() for l in self.mvn_log.read_text().splitlines()]
+        self.assertEqual(["start", "end", "start", "end"], [e[0] for e in events])
+        self.assertTrue(any("waiting for the Docker lock" in o or "the Docker lock" in o for o in outs), outs)
+
+
 class ReserveTest(FactoryCase):
     CHANGES = "src/main/resources/liquibase/changes"
 

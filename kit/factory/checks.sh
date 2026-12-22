@@ -36,8 +36,9 @@ if [[ -n "$SELECTED" ]]; then
 fi
 
 # Each worktree gets its own target/; ~/.m2 is shared and read-mostly. factory/bin/mvn
-# waits for any other Maven run in this worktree (the builder's, its hook's) first.
-"$BIN/mvn" "${MVN_FLAGS[@]}" clean verify
+# waits for any other Maven run in this worktree (the builder's, its hook's) first, then for the
+# Docker lock: one full build (Testcontainers) at a time on this host, whatever the job.
+FACTORY_DOCKER_LOCK=1 "$BIN/mvn" "${MVN_FLAGS[@]}" clean verify
 
 # Coverage floor: the JaCoCo check must exist and never ask for less than 80 %, so a branch
 # can't pass by lowering it (instruction and line coverage, see the skeleton's pom.xml). In a
