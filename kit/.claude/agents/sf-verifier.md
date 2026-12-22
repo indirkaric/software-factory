@@ -75,6 +75,10 @@ Apps reach each other and the infrastructure by their compose names, as in
 production; you call them only on the printed base URLs, never a port from the
 code. An environment variable for one app: `--arg <service>:KEY=value`; for
 all: `--arg KEY=value` (a dotted key of a Java app is a Spring property).
+A value the flow creates first (an app needs the API key or secret of a client
+made over another app's API): `up` it with a placeholder, run that step, then
+`verify <job> restart <service> --arg KEY=value ...` recreates only that app
+with the real value. Never SKIP for it.
 
 Calls:
 1. Run every job's `## Local check`, the header job's last. If a job lists

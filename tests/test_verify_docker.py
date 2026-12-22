@@ -92,6 +92,8 @@ def get(url):
 
 @unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
 class OwnStackInDocker(unittest.TestCase):
+    COMPOSE = COMPOSE
+    PG_USER = "postgres"
 
     def setUp(self):
         # under home: a Docker VM (Rancher Desktop, Docker Desktop) shares it, often not /tmp
@@ -108,7 +110,7 @@ class OwnStackInDocker(unittest.TestCase):
         (repo / "initdb").mkdir()
         (repo / "initdb/01.sql").write_text("CREATE ROLE shop_app LOGIN PASSWORD 'shop_app';\n"
                                             "CREATE DATABASE shop OWNER shop_app;\n")
-        (repo / "docker-compose.yml").write_text(COMPOSE % self.name)
+        (repo / "docker-compose.yml").write_text(self.COMPOSE % self.name)
         (repo / ".gitignore").write_text(".env\n/factory/\n/.worktrees/\n")
         (repo / ".env").write_text(f"DB_PORT={free_port()}\n")
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -154,7 +156,7 @@ class OwnStackInDocker(unittest.TestCase):
         self.assertEqual("sfv_shop_001_x", get(api + "/db"), "its own empty database in the stack's Postgres")
         self.assertEqual("pong worker-v1", get(api + "/worker"), "the real callee, reached by its compose name")
         self.assertEqual("X-Factory-Check: admin", self.verify("001-x", "auth", "admin").stdout.strip())
-        dbs = run("docker", "compose", "-p", self.name, "exec", "-T", "db", "psql", "-U", "postgres", "-tAc",
+        dbs = run("docker", "compose", "-p", self.name, "exec", "-T", "db", "psql", "-U", self.PG_USER, "-d", "postgres", "-tAc",
                   "select datname from pg_database", cwd=self.repo).stdout.split()
         self.assertIn("sfv_shop_001_x", dbs)
         self.verify("001-x", "down")
@@ -165,12 +167,45 @@ class OwnStackInDocker(unittest.TestCase):
                       cwd=self.repo, check=False).stdout.split()
         self.assertEqual([], running, "the infra the factory started stops with the last down")
 
+    def test_restart_gives_one_app_a_value_the_flow_created(self):
+        self.assertIn("HEALTH: UP", self.verify("001-x", "up", "--arg", "api:CLIENT_KEY=placeholder").stdout)
+        worker = [l for l in self.verify("ps").stdout.splitlines() if "worker" in l]
+        out = self.verify("001-x", "restart", "api", "--arg", "CLIENT_KEY=real-key").stdout
+        self.assertIn("HEALTH: UP", out)
+        cid = run("docker", "ps", "-q", "--filter", "label=com.docker.compose.service=api",
+                  "--filter", "label=sf.task").stdout.split()[0]
+        self.assertEqual("real-key", run("docker", "exec", cid, "printenv", "CLIENT_KEY").stdout.strip())
+        self.assertEqual(worker, [l for l in self.verify("ps").stdout.splitlines() if "worker" in l],
+                         "the other apps keep running untouched")
+        api = [l for l in out.splitlines() if l.startswith("APP: api")][0].split()[3]
+        self.assertEqual("api-v2", get(api + "/"))
+        self.verify("001-x", "down")
+
     def test_a_service_without_a_dockerfile_is_not_runnable(self):
         (self.wt / "api/Dockerfile").unlink()
         run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "no dockerfile", cwd=self.wt)
         r = self.verify("001-x", "up", check=False)
         self.assertEqual(4, r.returncode, r.stderr)
         self.assertIn("UP: NOT RUNNABLE api has no Dockerfile", r.stdout)
+
+
+@unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
+class ProfiledOwnStackInDocker(OwnStackInDocker):
+    """The apps sit under a compose profile (a plain `docker compose up` starts only the infra):
+    the check still finds and boots them."""
+    COMPOSE = COMPOSE.replace("  api:\n", "  api:\n    profiles: [services]\n") \
+                     .replace("  worker:\n", "  worker:\n    profiles: [services]\n")
+
+
+
+@unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
+class OwnAdminUserInDocker(OwnStackInDocker):
+    """The stack's Postgres has its own admin user (POSTGRES_USER), not the image's `postgres`:
+    verify takes it from the compose environment, with no verify.postgres in config.json."""
+    PG_USER = "shop_admin"
+    COMPOSE = COMPOSE.replace("      POSTGRES_PASSWORD: postgres\n",
+                              "      POSTGRES_USER: shop_admin\n      POSTGRES_PASSWORD: postgres\n", 1) \
+                     .replace("pg_isready -U postgres", "pg_isready -U shop_admin", 1)
 
 
 DEV_COMPOSE = """name: %s
@@ -212,6 +247,10 @@ services:
 @unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
 class DevRepoInDocker(OwnStackInDocker):
     """The service's block lives in a separate development repo; a service calling it runs too."""
+
+    @unittest.skip("restart doesn't depend on the layout; the own-stack classes cover it")
+    def test_restart_gives_one_app_a_value_the_flow_created(self):
+        pass
 
     def setUp(self):
         base = Path.home() / ".cache/software-factory/tests"
