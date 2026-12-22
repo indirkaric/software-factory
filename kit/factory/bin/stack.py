@@ -71,10 +71,12 @@ def compose(d, *args, env_dir=None, project=None, files=None, check=False):
 
 
 def config(d, env_dir=None):
-    """`docker compose config` as a dict ({} without compose files or docker)."""
+    """`docker compose config` as a dict ({} without compose files or docker), with every profile
+    enabled: a project may keep its apps under a profile (`profiles: [services]`) so that a plain
+    `docker compose up` starts only the infrastructure, and the check must still find them."""
     if not compose_files(d, env_dir):
         return {}
-    res = compose(d, "config", "--format", "json", env_dir=env_dir)
+    res = compose(d, "--profile", "*", "config", "--format", "json", env_dir=env_dir)
     try:
         return json.loads(res.stdout) if res.returncode == 0 else {}
     except ValueError:
