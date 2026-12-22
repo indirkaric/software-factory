@@ -185,5 +185,54 @@ class GateCauseTest(GateCase):
         self.assertNotIn("## Cause", self.checks_md())
 
 
+class GateRerunTest(GateCase):
+    def test_a_killed_builder_run_is_not_reused(self):
+        for killed in (143, 137):
+            with self.subTest(exit=killed):
+                self.hook_run(killed, "[INFO] Building webhook-service\n")
+                self.queue((0, "[INFO] BUILD SUCCESS\n"))
+                before = self.runs()
+                code, out = self.gate()
+                self.assertEqual(0, code, out)
+                self.assertEqual(before + 1, self.runs(), "the gate ran checks.sh itself")
+                self.assertIn(f"killed (exit {killed})", self.checks_md())
+
+    def test_an_environment_failure_runs_once_more(self):
+        self.queue((1, CONTAINER_FAILURE), (0, "[INFO] BUILD SUCCESS\n"))
+        code, out = self.gate()
+        self.assertEqual(0, code, out)
+        self.assertEqual(2, self.runs())
+        self.assertIn("failed on the environment", self.checks_md())
+
+    def test_a_reused_environment_failure_runs_once_more(self):
+        self.hook_run(1, CONTAINER_FAILURE)
+        self.queue((0, "[INFO] BUILD SUCCESS\n"))
+        self.assertEqual(0, self.gate()[0])
+        self.assertEqual(1, self.runs())
+        self.assertIn("The reused run failed on the environment", self.checks_md())
+
+    def test_a_second_environment_failure_fails_and_says_environment(self):
+        self.queue((1, CONTAINER_FAILURE), (1, CONTAINER_FAILURE))
+        code, out = self.gate()
+        self.assertEqual(1, code, out)
+        self.assertEqual(2, self.runs())
+        md = self.checks_md()
+        self.assertIn("GATE: FAIL", md)
+        self.assertIn("- **environment**: a container or Docker failed to start", md)
+        self.assertIn("ContainerLaunchException", md)
+
+    def test_a_real_test_failure_is_reused_and_fails_at_once(self):
+        self.hook_run(1, TEST_FAILURE)
+        code, out = self.gate()
+        self.assertEqual(1, code, out)
+        self.assertEqual(0, self.runs())
+        self.assertIn("reused", self.checks_md())
+
+    def test_the_merge_gate_runs_once_more_on_the_environment_too(self):
+        self.queue((1, CONTAINER_FAILURE), (0, "[INFO] BUILD SUCCESS\n"))
+        self.assertEqual(0, self.gate("--merge")[0])
+        self.assertEqual(2, self.runs())
+
+
 if __name__ == "__main__":
     unittest.main()
