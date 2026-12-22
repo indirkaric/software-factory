@@ -92,6 +92,7 @@ def get(url):
 
 @unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
 class OwnStackInDocker(unittest.TestCase):
+    COMPOSE = COMPOSE
 
     def setUp(self):
         # under home: a Docker VM (Rancher Desktop, Docker Desktop) shares it, often not /tmp
@@ -108,7 +109,7 @@ class OwnStackInDocker(unittest.TestCase):
         (repo / "initdb").mkdir()
         (repo / "initdb/01.sql").write_text("CREATE ROLE shop_app LOGIN PASSWORD 'shop_app';\n"
                                             "CREATE DATABASE shop OWNER shop_app;\n")
-        (repo / "docker-compose.yml").write_text(COMPOSE % self.name)
+        (repo / "docker-compose.yml").write_text(self.COMPOSE % self.name)
         (repo / ".gitignore").write_text(".env\n/factory/\n/.worktrees/\n")
         (repo / ".env").write_text(f"DB_PORT={free_port()}\n")
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -171,6 +172,14 @@ class OwnStackInDocker(unittest.TestCase):
         r = self.verify("001-x", "up", check=False)
         self.assertEqual(4, r.returncode, r.stderr)
         self.assertIn("UP: NOT RUNNABLE api has no Dockerfile", r.stdout)
+
+
+@unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
+class ProfiledOwnStackInDocker(OwnStackInDocker):
+    """The apps sit under a compose profile (a plain `docker compose up` starts only the infra):
+    the check still finds and boots them."""
+    COMPOSE = COMPOSE.replace("  api:\n", "  api:\n    profiles: [services]\n") \
+                     .replace("  worker:\n", "  worker:\n    profiles: [services]\n")
 
 
 DEV_COMPOSE = """name: %s
