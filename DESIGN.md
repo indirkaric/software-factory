@@ -32,7 +32,7 @@ Pipeline, state machine, gate and routing come from zazencodes' software-factory
 | Orchestration | ~60 rules in SKILL.md | `job next` prints the next action (SPAWN, RUN, ASK…); the skill only executes | predictable, testable, fewer tokens, fewer questions |
 | Other services | cloned next to the repo | `job where`: next to it, config.json `services`, or a cached GitHub clone | services from GitHub or any path |
 | Dependencies | `Depends on: #N` | + `owner/repo#N`, GitHub blocked-by and sub-issues, `sf-planner` for a batch | issues run in the right order without asking |
-| Cheap path | every job checked locally, builder on Opus | `verify.mode_by_risk` (`off` for a task of one), builder on Sonnet for low risk, `handoff.md` for a resumed builder | fewer tokens on small issues |
+| Cheap path | every job checked locally, builder on Opus | builder on Sonnet for low risk, `handoff.md` for a resumed builder; the local check is never skipped by risk | fewer tokens on small issues, every feature proven |
 | Stale dev services | the user ran `dev-rebuild` | `verify preflight` rebuilds from origin/<base> (`verify.auto_rebuild`) | no waiting on the user |
 | `run <n>` | issue had to carry the label | the label is added | the operator chose the issue |
 | Gate | builds every time | reuses the builder hook's run on the same commit | one `mvn verify` per round |
@@ -44,11 +44,13 @@ Pipeline, state machine, gate and routing come from zazencodes' software-factory
 
 ## The verify stage
 
-`factory/bin/verify <job> up` starts the development repo's `db auth aws` (never wipes
-anything), and for every service of the job's task creates an empty database, builds the
-worktree's jar and runs it on a free port with the datasource pointed at that database and
-the JWT keys at the local Keycloak. `sf-verifier` (Sonnet) calls each spec's `## Local check`
-as `admin`/`manager`/`user`/`basic`, runs `verify smoke`, writes the report `up` named
+`factory/bin/verify <job> up` runs the task in Docker (`docs/local-check.md`): the stack is the
+development repo or the repo itself (`verify.stack`); each changed service is built from its
+worktree with its own Dockerfile and compose block, in a compose project and network of the run,
+with its callers (base branch) and, in an own stack, its callees; the stack's infrastructure and
+services join that network under their aliases. Each changed service gets empty databases of its
+own (`sfv_<db>_<job>`). `sf-verifier` (Sonnet) calls each spec's `## Local check` as the
+`verify.auth` test roles, checks side effects, runs `verify smoke`, writes the report `up` named
 (`VERIFY: PASS | FAIL | SKIP`); `job task-result` turns it into each job's
 `round-N/verify.md` (the latest of `round-N/verify-attempt-<k>.md`), tied to the commit. `down`
 stops the apps and drops the databases. FAIL (a proven defect in a changed service, named in
@@ -61,8 +63,7 @@ again once fixed, and the third SKIP escalates, because nothing merges unchecked
 `service-communication-id` (no answer = `BLOCKED`; 401/403 is only a note, since the probe
 sends no user) before any verifier runs, so a stale or
 unreachable callee is `BLOCKED`, not a spent SKIP; a stale or stopped one is rebuilt from a clean
-checkout of its `origin/<base>` first (`verify.auto_rebuild`, one rebuild at a time across sessions). Clients of services outside the run point at their
-published port from `platform.md`. A round on an unchanged commit reuses the earlier round's
+checkout of its `origin/<base>` first (`verify.auto_rebuild`, one rebuild at a time across sessions). A round on an unchanged commit reuses the earlier round's
 gate and review PASSes (`REUSED FROM round-<N>`).
 
 ## Permissions and the realm
@@ -99,14 +100,15 @@ service's CLAUDE.md wins, and no name, package, header or URL is carried over.
 
 ## Parallel runs
 
-One shared infrastructure, per-job everything else: port from a leased range, database per
-job, the jar from the job's worktree. All lease changes happen under one `flock`, so two
-sessions never pick the same port or race on the realm json. Apps run in their own process
-group and are killed by group; a lease whose pid died, whose job left `verify`, or that is
-older than `verify.max_minutes` is collected by `verify gc`. Infrastructure the factory
-started is stopped when the last lease goes; infrastructure the user started is left alone.
-Rejected alternatives: per-job compose stacks (minutes per start, gigabytes of RAM),
-rewriting ports in code (dirty diffs), killing whatever holds a port (it may be the user's).
+One shared infrastructure, per-job everything else: a compose project and network per task,
+ports from a leased range, databases per job, images from the job's worktree. All lease changes
+happen under one `flock`, so two sessions never pick the same port or race on the realm json. A
+lease whose containers are gone, whose job left `verify`, or that is older than
+`verify.max_minutes` is collected by `verify gc` (`compose down`, the network, the databases).
+Infrastructure the factory started is stopped when the last lease goes; what the user started is
+left alone. Rejected: a whole stack per job (minutes per start, gigabytes of RAM), rewriting URLs
+or ports in code (dirty diffs, not what production runs), mocks for callees (they hide the
+integration bugs the check exists for), killing whatever holds a port (it may be the user's).
 
 ## Liquibase: what we found and what the template does now
 

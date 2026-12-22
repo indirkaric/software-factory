@@ -89,7 +89,7 @@ in a terminal; `--port N`, `--ref <path>`, `--offline` as above). No skeleton: a
 conventions (router → service → repository, Pydantic schemas, errors, tests). It runs `ruff` and
 `pytest` (coverage >= 80 %), creates the repo, pushes `main` and registers the service
 (`add-service.sh --python`). Jobs then run as for Java: the gate is `ruff` + `pytest` in a
-`.venv` per worktree, and the local check (`verify`) is skipped: it boots Java services only.
+`.venv` per worktree, and the local check runs the service in Docker as for Java.
 Locally: `.venv/bin/uvicorn app.main:app --reload --port <port>`, or `dev-rebuild pricing`.
 
 ## Phase D — every day
@@ -100,8 +100,9 @@ Locally: `.venv/bin/uvicorn app.main:app --reload --port <port>`, or `dev-rebuil
    GitHub yourself and run `/software-factory run 1` (or `/software-factory-run 1`).
 3. Watch one line per step:
    `intake → spec → build → gate (mvn verify) → review → verify (local) → approve → merge`.
-   `verify` boots your branch on the development stack (empty database, Liquibase from zero),
-   takes a Keycloak token and calls the endpoints. The merge waits for GitHub Actions.
+   `verify` builds your branch in Docker (its own Dockerfile and compose block), next to the
+   real infrastructure and services (empty database, migrations from zero), logs in as the test
+   users and calls the endpoints (`docs/local-check.md`). The merge waits for GitHub Actions.
 4. When it needs you:
    - `factory:needs-info`: a question on the issue; answer there or with
      `/software-factory answer for #3: ...`, then `/software-factory run`.

@@ -90,7 +90,7 @@ new pricing python`; `--port N`, `--ref <putanja>`, `--offline` kao gore). Bez s
 starter (`app/main.py`, postavke, `/pricing/health`, testovi, CI, Dockerfile) i `CLAUDE.md` s
 pravilima. Mora proći `ruff` + `pytest` (pokrivenost >= 80 %), pa repo, push i registracija
 (`add-service.sh --python`). Jobovi rade isto kao za Javu; gate je `ruff` + `pytest` u `.venv`
-svakog worktreea, a lokalna provjera (`verify`) se preskače (diže samo Java servise).
+svakog worktreea, a lokalna provjera ga diže u Dockeru kao i Java servis.
 Lokalno: `.venv/bin/uvicorn app.main:app --reload --port <port>` ili `dev-rebuild pricing`.
 
 ## Faza D — svakodnevni rad
@@ -114,8 +114,9 @@ Ili otvori issue na GitHubu sam pa: `/software-factory run 1` (ili `/software-fa
 intake → spec → build (kod + testovi) → gate (mvn verify) → review → verify (lokalno) → approve → merge
 ```
 
-U sesiji vidiš po jednu liniju za svaki korak. `verify` podigne tvoju granu nad development
-stackom (prazna baza, Liquibase od nule), uzme token od Keycloaka i pozove endpointe.
+U sesiji vidiš po jednu liniju za svaki korak. `verify` builda tvoju granu u Dockeru (njen
+Dockerfile i compose blok) pored prave infrastrukture (prazna baza, migracije od nule), uloguje
+se kao test korisnici i pozove endpointe; bez mockova (`docs/local-check.md`).
 Merge ide tek kad je i GitHub Actions zelen.
 
 ### D4. Kad te treba
@@ -138,8 +139,8 @@ Merge ide tek kad je i GitHub Actions zelen.
 Otvori drugu Claude Code sesiju u istom servisu i pokreni drugi tiket. Svaki job ima svoj
 worktree (`.worktrees/<job>`) i granu (`factory/<job>`); sesija zauzme job, druga ga preskoči.
 Lokalna provjera svakom jobu da svoj port (51000+) i svoju bazu, a poslije sve ugasi
-(`factory/bin/verify ps` pokaže šta radi, `verify gc` počisti). Jeftinije za sitnice:
-`factory/config.json` → `"verify": {"mode_by_risk": {"low": "off"}}` (bez lokalne provjere za low risk).
+(`factory/bin/verify ps` pokaže šta radi, `verify gc` počisti). Provjera se ne preskače ni za
+low risk; isključuje se samo cijelom projektu: `"verify": {"mode": "off", "off_reason": "..."}`.
 
 ### D5b. Nova permisija
 

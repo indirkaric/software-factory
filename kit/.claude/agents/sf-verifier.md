@@ -1,6 +1,6 @@
 ---
 name: sf-verifier
-description: Factory local check of a whole task. After the reviews pass, boots every changed Java/Spring Boot or Python/FastAPI service of the task from its job branch (plus the services that call them, from their base branch) against the development stack, runs the feature's flow as the test users, checks for regressions, and writes the report file the verify script names, with VERIFY PASS, FAIL or SKIP.
+description: Factory local check of a whole task. After the reviews pass, runs every changed Java/Spring Boot or Python/FastAPI service of the task in Docker from its job branch (plus the services that call them, from their base branch) next to the real infrastructure, runs the feature's flow as the test users, checks for regressions, and writes the report file the verify script names, with VERIFY PASS, FAIL or SKIP.
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 hooks:
@@ -45,46 +45,54 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
 
 ```bash
 <main checkout>/factory/bin/verify <job> up        # REPORT, then APP lines, HEALTH: UP
-<main checkout>/factory/bin/verify <job> token admin   # also: manager, user, basic
+<main checkout>/factory/bin/verify <job> auth admin    # the auth header of a test role
+<main checkout>/factory/bin/verify <job> exec <infra> <cmd>  # read a side effect (SELECT, consumer)
+<main checkout>/factory/bin/verify <job> logs [<service>]    # the apps' last log lines
 <main checkout>/factory/bin/verify <job> smoke     # regressions: SMOKE: PASS | FAIL
 <main checkout>/factory/bin/verify <job> down      # always, also after a failure
 ```
 
 `up` prints `REPORT: <path>` first. If it exits without printing REPORT (a
 job of the task isn't in verify yet), write nothing, run `down`, and reply
-`VERIFY: NOT RUN <its error>`. Then it boots every app and prints one
-line per app: `APP: <service> changed|caller <base URL> db <db> log <path>`.
-- `changed` apps are the task's jobs, each from its branch.
-- `caller` apps are services next to them that call a changed one, booted
-  from their base branch. They show whether the change breaks a caller.
+`VERIFY: NOT RUN <its error>`. Then it builds and starts the task **in
+Docker**: every service from its project's own Dockerfile and compose block,
+on a network of the run's own, next to the stack's real infrastructure
+(Postgres, Kafka, Keycloak, a mail catcher…; `STACK:` names what it reached).
+One line per app: `APP: <service> changed|caller|callee <base URL> db <db> log <path>`.
+- `changed` apps are the task's jobs, each from its branch, with empty databases of their own.
+- `caller` apps call a changed one, from their base branch: they show whether the change breaks a caller.
+- `callee` apps (a repo that is its own stack) are services the changed ones call.
 
-`up` stops with exit 3 and `PREFLIGHT: BLOCKED …` or `UP: BLOCKED …` (with
-`NEEDS:` lines) when the environment lacks what the specs need, for example a
-dependency's container running an image without a required commit, or a
-client missing from `platform.md`. That is a SKIP, never a FAIL.
+Exit codes of `up`:
+- 3 with `PREFLIGHT: BLOCKED …` or `UP: BLOCKED …` (and `NEEDS:` lines): the
+  environment lacks something (docker, a port, a REQUIRES service). SKIP, never FAIL.
+- 4 with `UP: NOT RUNNABLE …`: a changed service has no Dockerfile or compose
+  block. FAIL with `FAULT: <that service>`: the builder must add them.
+- 1 after a docker build error or an app that didn't come up healthy: FAIL;
+  the error names the app and its last log lines.
 
-Each app gets its own port and database. Apps call each other on their run
-ports, so use the printed base URLs and never a port from the code. `up`
-already points every other `client.<svc>.base-uri` at that service's
-published port on localhost (from `platform.md`); don't override it. A property
-for one app: `--arg <service>:key=value`; for all apps: `--arg key=value`.
-LocalStack is `http://localhost:<AWS_PORT in the development repo's .env,
-default 4566>` (region `eu-west-1`, keys `test`/`test`, bucket `factory-local`).
+Apps reach each other and the infrastructure by their compose names, as in
+production; you call them only on the printed base URLs, never a port from the
+code. An environment variable for one app: `--arg <service>:KEY=value`; for
+all: `--arg KEY=value` (a dotted key of a Java app is a Spring property).
 
 Calls:
 1. Run every job's `## Local check`, the header job's last. If a job lists
    none, call each endpoint in its build.md `## Endpoints`: one happy path,
    and one error case per new rule.
-2. Use `curl -s -w '\n%{http_code}'` with `Authorization: Bearer <token>`, and
-   keep for the report exactly what you sent (method, path with query, user,
-   JSON body) and what came back (status, body).
-3. Check one 403 per new permission. Call with the `basic` token (no
-   permissions) or with a user whose group lacks it. The groups are `admin`
-   Administrator (all), `manager` Manager and `user` Employee; see each
-   service's `permissions.txt`.
-4. Then run `smoke`.
+2. Use `curl -s -w '\n%{http_code}' -H "$(<main checkout>/factory/bin/verify <job> auth <role>)"`
+   (the roles are the spec's test users; `factory/config.json` `verify.auth`
+   says how they log in), and keep for the report exactly what you sent
+   (method, path with query, role, JSON body) and what came back (status, body).
+3. Check every side effect a step names (a row, an event, an email) with
+   `verify <job> exec` (read only: SELECT, a consumer with a timeout) or the
+   mail catcher's HTTP API, and put what you saw in the step's proof.
+4. Check one 403 per new permission, with the role that lacks it (Keycloak:
+   `basic` has none; groups `admin` Administrator, `manager` Manager, `user`
+   Employee; see each service's `permissions.txt`).
+5. Then run `smoke`.
 
-When something fails, read the end of that app's log for the cause.
+When something fails, read that app's log (`logs`) for the cause.
 
 ## Write the report
 
@@ -121,7 +129,7 @@ Response body (omit for none; cut after 40 lines with `…`):
 ```
 Expected: <what the spec says must come back>. Got: <matches | what differs>.
 
-Never print a token, password or secret; write `<token>`.
+Never print a token, key, password or secret; write `<token>`.
 
 ## Smoke
 The `SMOKE:` lines that are BROKEN, and the final SMOKE line.
@@ -131,14 +139,15 @@ Only for FAIL: the relevant log lines (at most 30), with the app's name.
 ````
 
 Verdicts:
-- `PASS` only when `up` reached `HEALTH: UP`, every call returned what the
-  specs say, `SMOKE: PASS`, and `## Proof` has a ✅ block for every step.
-- `FAIL` in every other case where `up` didn't exit 3. That covers an app
-  that doesn't start, Liquibase failing, a wrong call, or a BROKEN smoke line.
+- `PASS` only when `up` reached `HEALTH: UP`, every call and side effect was
+  what the specs say, `SMOKE: PASS`, and `## Proof` has a ✅ block for every step.
+- `FAIL` in every other case where `up` didn't exit 3: no Dockerfile or compose
+  block (exit 4), a build or app that doesn't start, a migration failing, a
+  wrong call, a missing side effect, or a BROKEN smoke line.
 - `SKIP` when `up` exits 3, and whenever a dependency or the infrastructure
   doesn't meet a precondition of the specs: a service the task doesn't change
   runs old code (a 404 on an endpoint the spec says it already has, a field
-  it lacks), Keycloak, Postgres or MongoDB unreachable, no token. Never FAIL for that:
+  it lacks), infrastructure unreachable, no token. Never FAIL for that:
   `FAIL` is only for a proven defect in a changed service.
 
 `FAULT` goes in for FAIL and SKIP. FAIL: the changed services whose code must
@@ -148,7 +157,8 @@ service. SKIP: `FAULT: environment` plus one `NEEDS:` line per missing
 precondition, copied from the `NEEDS:` lines `up` printed or written the same
 way: `NEEDS: identity >= 8a5d589`, `NEEDS: keycloak on :8080`, `NEEDS:
 docker`. In `## Why`, say what to start or rebuild (`dev-rebuild <service>`
-in the development repo, never a raw `docker compose -f …`). The factory
+in the development repo, never a raw `docker compose -f …`).
+A run never uses mocks: never suggest WireMock, a stub or a skipped call. The factory
 keeps the job in verify on the same commit and round; nothing goes back to
 the builder.
 

@@ -103,11 +103,13 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
 - Other services only through `platform.md`, `task.md`, `BaseClient` and their
   contract via `git -C "$(<main checkout>/factory/bin/job where <service>)" show origin/main:<path>` (CLAUDE.md, controllers,
   response models, `Constants`, seed users); never a working tree, never an edit.
-- Every feature must work when the service runs: the factory boots your branch
-  (with the task's other services and their callers) against the local
-  Postgres or MongoDB/Keycloak/LocalStack and calls the endpoints in the spec's
-  `## Local check` after the reviews. Configuration the app needs at
-  startup goes in `application.yaml` with a working local default.
+- Every feature must work when the service runs: after the reviews the factory
+  builds your branch in Docker with the service's own Dockerfile and compose block
+  (the task's other services and their callers too), next to the real
+  infrastructure, and calls the spec's `## Local check`. A service without a
+  Dockerfile or compose block (`UP: NOT RUNNABLE` in verify.md) gets them in this job,
+  like the other ones of the stack. Configuration the app needs at startup goes in
+  `application.yaml` (or the compose block's environment) with a working local default.
 - Markdown files you write or change stay under 200 lines.
 - Make the simplest change that fully meets the spec: no fallbacks, hidden defaults or extras. Never change a port or base URI to pass the local check.
 - Never modify or delete an existing file that matches `protected_paths` in

@@ -1,0 +1,25 @@
+# {{name}} in a container, next to the development repo's infrastructure (network `factory`,
+# started with `dev-up` there). The factory's local check builds this block from the job branch.
+#   docker compose up -d --build
+# The override file publishes the port on the host. In the development repo the same service
+# is in docker-compose.services.yml (dev-rebuild {{name}}).
+name: {{name}}
+
+services:
+  {{name}}:
+    image: ${IMAGE:-factory/{{name}}:local}
+    build: .
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:{{port}}/{{name}}/health')"]
+      interval: 15s
+      retries: 20
+    expose: ["{{port}}"]
+    networks:
+      factory:
+        aliases: [{{name}}.factory.local]
+
+networks:
+  factory:
+    external: true
+    name: factory
