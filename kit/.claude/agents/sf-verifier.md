@@ -48,6 +48,7 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
 <main checkout>/factory/bin/verify <job> auth admin    # the auth header of a test role
 <main checkout>/factory/bin/verify <job> exec <infra> <cmd>  # read a side effect (SELECT, consumer)
 <main checkout>/factory/bin/verify <job> fault <service> stop|start|pause|unpause  # a real outage
+<main checkout>/factory/bin/verify <job> fault stack:<service> stop|start  # the stack's own container
 <main checkout>/factory/bin/verify <job> logs [<service>]    # the apps' last log lines
 <main checkout>/factory/bin/verify <job> smoke     # regressions: SMOKE: PASS | FAIL
 <main checkout>/factory/bin/verify <job> down      # always, also after a failure
@@ -63,6 +64,13 @@ One line per app: `APP: <service> changed|caller|callee <base URL> db <db> log <
 - `changed` apps are the task's jobs, each from its branch, with empty databases of their own.
 - `caller` apps call a changed one, from their base branch: they show whether the change breaks a caller.
 - `callee` apps (a repo that is its own stack) are services the changed ones call.
+
+A job of the stack's own repo that adds or changes infrastructure (a compose block, a file under
+`infra/` or `docker-mounts/` a service mounts) gets those services started from its worktree in
+the stack itself: `BRANCH-INFRA: <service> added|changed` (also in `preflight <job>`). They are
+real, on the stack's network; `down` puts back what the stack ran. Never start them yourself.
+`GENERATED: <service> KEY ...`: values the stack leaves blank (an API key, a secret) got test
+values; list the keys (never the values) in `## Summary`. Don't pass placeholders for them.
 
 Exit codes of `up`:
 - 3 with `PREFLIGHT: BLOCKED …` or `UP: BLOCKED …` (and `NEEDS:` lines): the
@@ -85,7 +93,10 @@ Scenarios:
 1. Run **every** scenario of every job's `### Scenarios`, the header job's last, each through
    its `Trigger:`, the way production triggers it: the real HTTP call, producer or scheduler.
    A failure path is caused for real: `fault <service> stop` (Mailpit, Redis, another service),
-   the calls, then `fault <service> start`; `down` lifts any fault still in place. A slow path
+   the calls, then `fault <service> start`; `down` lifts any fault still in place. A plain
+   name that is an app of the run hits the run's copy; what the stack's own containers see
+   (Prometheus scraping a service, a stack service calling another) needs `fault
+   stack:<service> stop` (the stack's container, e.g. `relay-demo-client-1`), then `start`. A slow path
    is made fast with `--arg` (`up --arg dispatcher:relay.dispatcher.retry.delay=1s`), never faked.
    Never publish an event or write a row by hand, disable a listener or stop a service to avoid
    its effect, unless the scenario has `SHORTCUT: <why>`; then say `SHORTCUT:` in its block.

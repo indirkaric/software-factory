@@ -8,7 +8,14 @@ Usage:
                                           block), the services that call them and, in a repo that
                                           is its own stack, the services they call; prints REPORT
                                           (the file to write), APP lines, HEALTH: UP. --arg sets an
-                                          environment variable (Java: a dotted key is a property)
+                                          environment variable (Java: a dotted key is a property).
+                                          A job of the stack's own repo that adds or changes infra
+                                          (compose, a file a service mounts: infra/, docker-mounts/)
+                                          gets those services started from its worktree in the
+                                          stack's project (BRANCH-INFRA lines); down/gc put back
+                                          what the stack ran. A value an app's compose block
+                                          leaves blank (an API key, a secret) gets a generated
+                                          test value (GENERATED lines; verify-run.json has them)
   verify <job> restart <service> --arg KEY=value ...
                                           recreate one running app of the task with more environment
                                           (same image, no rebuild): a value the flow creates first,
@@ -24,6 +31,10 @@ Usage:
                                           cause or lift a real outage for a failure scenario: an app
                                           of the run or a stack service (Mailpit, Redis, another
                                           service); `down` lifts every fault still in place
+  verify <job> fault stack:<service> stop|start|pause|unpause
+                                          the same on the stack's own container of a service (e.g.
+                                          relay-demo-client-1, what the stack's Prometheus scrapes),
+                                          never the run's copy; also a service the branch started
   verify <job> down                       stop every app of the task, drop their databases
   verify <job> publish                    after the merge: commit + push new permissions to the stack
   verify gc                               clean up apps of finished, dead or stale jobs (any session)
@@ -608,11 +619,15 @@ def preflight(job_id=None):
     `WARN: <text>` lines after the first line: worth fixing, but nothing waits for them."""
     warnings = docker_warnings()
     problems = infra_problems()
-    needs = []
+    needs, branch = [], []
     if job_id and not problems:
-        unmet = requires_problems(task(job_id)[2])
+        _, tid, members = task(job_id)
+        unmet = requires_problems(members)
         needs = [n for n, _ in unmet]
         problems = [r for _, r in unmet]
+        wt, wcfg, plan = branch_infra(members)
+        problems += branch_infra_problems(tid, wcfg, plan)
+        branch = branch_infra_lines(wt, plan)
     if problems:
         print("PREFLIGHT: BLOCKED " + problems[0])
         for p in problems:
@@ -625,6 +640,213 @@ def preflight(job_id=None):
     print("PREFLIGHT: OK")
     for w in warnings:
         print(f"WARN: {w}")
+    for b in branch:
+        print(b)
+
+
+# --- the stack's own services from the task's branch ------------------------------------------
+# A job of the stack's own repo that adds or changes infrastructure (a compose block, a file under
+# infra/ or docker-mounts/ that a service mounts) gets those services started from its worktree in
+# the stack's compose project (same name, same networks); `down` and `gc` put back what the stack
+# ran before: the stack's checkout recreates a changed service, an added one is removed.
+
+COMPOSE_FILE_RE = re.compile(r"(^|/)(docker-)?compose[^/]*\.ya?ml$")
+
+
+def stack_project():
+    return stack_config().get("name") or norm(stack_dir().name)
+
+
+def stack_containers(project, svc, running=False):
+    """The containers of a compose project's service, by their compose labels."""
+    r = subprocess.run(["docker", "ps", *([] if running else ["-a"]), "-q",
+                        "--filter", f"label=com.docker.compose.project={project}",
+                        "--filter", f"label=com.docker.compose.service={svc}"], capture_output=True, text=True)
+    return r.stdout.split()
+
+
+def branch_infra_path(tid):
+    return RUN / "branch-infra" / (norm(tid.replace("/", "--")) + ".json")
+
+
+def branch_record(tid):
+    try:
+        return json.loads(branch_infra_path(tid).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def stack_services(tid=None):
+    """The stack's compose services, plus those the task's branch started in it."""
+    rec = branch_record(tid) if tid else None
+    return set(stack_config().get("services") or {}) | set((rec or {}).get("services") or {})
+
+
+def comparable(defn, root):
+    return json.dumps(defn, sort_keys=True).replace(str(Path(root).resolve()), "<root>")
+
+
+def bind_sources(defn, root):
+    """The repo paths (relative to root) a service bind-mounts."""
+    out = []
+    for v in defn.get("volumes") or []:
+        if isinstance(v, dict) and v.get("type") == "bind" and v.get("source"):
+            try:
+                rel = Path(v["source"]).resolve().relative_to(Path(root).resolve()).as_posix()
+            except ValueError:
+                continue
+            if rel not in ("", "."):
+                out.append(rel)
+    return out
+
+
+def branch_infra(members):
+    """(worktree, its compose config, {service: "added"|"changed"}) of the stack's infrastructure
+    services the task's diff adds or changes; only a job of the stack's own repo can."""
+    sd = stack_dir().resolve()
+    mine = [m for m in members if m.get("repo") and Path(m["repo"]).resolve() == sd]
+    if not mine:
+        return None, {}, {}
+    wt = Path(mine[-1]["worktree"]).resolve()
+    files = changed_files(wt)
+    compose_changed = files is None or any(COMPOSE_FILE_RE.search(f) for f in files)
+    base = stack_config().get("services") or {}
+    wcfg = stack.config(wt, env_dir=sd)
+    out = {}
+    for n, d in sorted((wcfg.get("services") or {}).items()):
+        if stack.is_app(d):
+            continue  # an app runs in the task's own run, from its branch
+        if n not in base:
+            if compose_changed:
+                out[n] = "added"
+        elif compose_changed and comparable(d, wt) != comparable(base[n], sd):
+            out[n] = "changed"
+        elif files and any(f == s or f.startswith(s + "/") for f in files for s in bind_sources(d, wt)):
+            out[n] = "changed"
+    return wt, wcfg, out
+
+
+def branch_infra_problems(tid, wcfg, plan):
+    """Why the branch's infrastructure can't start: another task runs it from its branch, or a
+    port it publishes is taken by something that isn't the stack's own container of it."""
+    out = []
+    project = stack_project()
+    for path in sorted((RUN / "branch-infra").glob("*.json")) if (RUN / "branch-infra").exists() else []:
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        both = sorted(set(rec.get("services") or {}) & set(plan))
+        if rec.get("task") != tid and rec.get("project") == project and both:
+            out.append(f"{', '.join(both)} run(s) from the branch of task {rec['task']}; "
+                       "its check must end first (`verify gc` once it is gone)")
+    for n in plan:
+        if stack_containers(project, n, running=True):
+            continue  # its own container is recreated, which frees its ports
+        for p in ((wcfg.get("services") or {}).get(n) or {}).get("ports") or []:
+            port = p.get("published") if isinstance(p, dict) else None
+            if str(port or "").isdigit() and port_busy(int(port)):
+                out.append(f"port {port} ({n}, added by the branch) is used by another program; free it, "
+                           "the factory never kills it")
+    return out
+
+
+def branch_infra_lines(wt, plan):
+    return [f"BRANCH-INFRA: {n} {how} (started from {wt})" for n, how in plan.items()]
+
+
+def wait_stack(project, names):
+    """{service: why} of the services that didn't come up: running and healthy (or no
+    healthcheck), or a one-shot that exited 0. Empty when all did."""
+    deadline = time.time() + BOOT_SECONDS
+    while True:
+        bad = {}
+        for n in names:
+            cids = stack_containers(project, n)
+            if not cids:
+                bad[n] = "no container"
+                continue
+            st = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} "
+                                 "{{if .State.Health}}{{.State.Health.Status}}{{end}}", cids[0]],
+                                capture_output=True, text=True).stdout.split()
+            status, code, health = (st + ["", "", ""])[:3]
+            if (status == "running" and health in ("", "healthy")) or (status == "exited" and code == "0"):
+                continue
+            bad[n] = f"{status} (exit {code})" if status in ("exited", "dead") else f"{status} {health}".strip()
+            if status in ("exited", "dead"):
+                return bad
+        if not bad or time.time() > deadline:
+            return bad
+        time.sleep(2)
+
+
+def branch_infra_record(tid, wt, plan):
+    """Remember what the branch is about to replace, before it starts (the caller holds the
+    lock), so `down` and `gc` restore it even after a crash."""
+    project = stack_project()
+    rec = {"task": tid, "project": project, "stack_dir": str(stack_dir()), "worktree": str(wt),
+           "services": {n: {"how": how, "was_running": bool(stack_containers(project, n, running=True))}
+                        for n, how in plan.items()}}
+    branch_infra_path(tid).parent.mkdir(parents=True, exist_ok=True)
+    branch_infra_path(tid).write_text(json.dumps(rec, indent=2))
+    return rec
+
+
+def branch_infra_start(tid, wt, plan):
+    """Start the branch's added and changed infrastructure in the stack's project; a service that
+    doesn't come up is the job's (exit 1, a FAIL)."""
+    project = stack_project()
+    r = stack.compose(wt, "up", "-d", "--no-deps", "--force-recreate", *plan, env_dir=stack_dir(), project=project)
+    bad = {n: (r.stderr or r.stdout).strip()[-300:] for n in plan} if r.returncode != 0 else wait_stack(project, plan)
+    if bad:
+        lines = []
+        for n, why in bad.items():
+            cids = stack_containers(project, n)
+            tail = subprocess.run(["docker", "logs", "--tail", "40", cids[0]], capture_output=True,
+                                  text=True) if cids else None
+            lines.append(f"{n} (from the branch's compose files): {why}"
+                         + (f"; last lines:\n{(tail.stdout + tail.stderr).strip()}" if tail else ""))
+        down_task(tid, quiet=True)
+        die("the branch's infrastructure didn't come up:\n" + "\n".join(lines))
+
+
+def restore_branch_infra(tid):
+    """Put back what the stack ran before the task's branch: remove the branch's containers
+    (named volumes kept), recreate a changed service that ran from the stack's checkout. Caller
+    holds the lock."""
+    rec = branch_record(tid)
+    if not rec:
+        return
+    for n, s in rec.get("services", {}).items():
+        cids = stack_containers(rec["project"], n)
+        if cids:
+            subprocess.run(["docker", "rm", "-f", *cids], capture_output=True)
+        if s.get("how") == "changed" and s.get("was_running"):
+            r = stack.compose(Path(rec["stack_dir"]), "up", "-d", "--no-deps", n)
+            msg = "restored from the stack's checkout" if r.returncode == 0 else \
+                f"restore failed: {(r.stderr or r.stdout).strip()[-200:]}"
+        else:
+            msg = "removed (the stack didn't run it)"
+        print(f"verify: {n}: {msg}")
+    branch_infra_path(tid).unlink(missing_ok=True)
+
+
+# --- required app values the stack leaves blank -------------------------------------------
+
+NO_TEST_VALUE = re.compile(r"(URL|URI|HOSTS?|ENDPOINTS?|PATH|FILE|DIR|PORT|PROFILES?|OPTS|OPTIONS|ARGS|LEVEL)$")
+
+
+def test_values(defn):
+    """{KEY: generated value} for the environment variables an app's compose block leaves blank
+    (`KEY: ${KEY:-}` with nothing in .env): an API key, a secret, an id the app needs at start.
+    Paths, URLs, hosts and ports stay blank: blank often means "use the default" there."""
+    import secrets
+    out = {}
+    for k, v in (defn.get("environment") or {}).items():
+        if v == "" and not NO_TEST_VALUE.search(k.upper()):
+            out[k] = str(10 ** 8 + secrets.randbelow(9 * 10 ** 8)) if re.search(r"(^|_)ID$", k.upper()) \
+                else "sfv-test-" + secrets.token_hex(16)
+    return out
 
 
 def started_by_factory():
@@ -689,6 +911,7 @@ def gc(quiet=False, infra=True):
         gone = [(p, l) for p, l in leases() if stale(l)]
         for p, l in gone:
             release(p, l)
+        orphans_cleanup()
         if gone or not quiet:
             print(f"verify: cleaned {len(gone)} stale app(s)")
         if not quiet and not self_stack() and infra_running():
@@ -901,7 +1124,7 @@ def db_hosts(cfg, needed):
 def connect(network, names):
     """Connect the stack's running containers of names to the run's network under their aliases."""
     for n in names:
-        cid = compose("ps", "-q", "--status", "running", n, check=False).stdout.split()
+        cid = stack_containers(stack_project(), n, running=True)
         if not cid:
             continue
         als = {n}
@@ -997,6 +1220,15 @@ def up(job_id, extra):
         print(f"UP: NOT RUNNABLE {e}")
         print("FAULT: " + ", ".join(m["service"] for m in members))
         sys.exit(4)
+    wt, wcfg, branch = branch_infra(members)
+    problems = branch_infra_problems(tid, wcfg, branch)
+    if problems:
+        print("PREFLIGHT: BLOCKED " + problems[0])
+        for p in problems:
+            print(f"- {p}")
+        sys.exit(3)
+    for line in branch_infra_lines(wt, branch):
+        print(line, flush=True)
     cfg = stack_config()
     for n in needed:  # a service the run calls that the stack doesn't run: start it from its base
         if n not in infra and n not in running_services():
@@ -1009,6 +1241,7 @@ def up(job_id, extra):
     run_dir = RUN / "projects" / project
     run_dir.mkdir(parents=True, exist_ok=True)
     hosts = db_hosts(cfg, needed)
+    generated = {}
     with locked():
         infra_up([n for n in needed if n in infra])
         picked = []
@@ -1025,15 +1258,34 @@ def up(job_id, extra):
                 a["env"], a["dbs"] = stack.isolate(a["def"], a["context"], a["key"], hosts, a["java"])
                 if auth.settings(VCFG)["provider"] == "keycloak":
                     sync_permissions(Path(m["worktree"]))
+            made = {k: v for k, v in test_values(a["def"]).items() if k not in a["env"]}
+            a["env"].update(made)
             apply_args(a, extra)
+            made = {k: v for k, v in made.items() if a["env"].get(k) == v}  # an --arg wins
+            if made:
+                generated[a["name"]] = made
             lease_path(a["name"], a["key"]).write_text(json.dumps({
                 "project": project, "network": network, "service": a["name"], "port": a["port"],
                 "dbs": a["dbs"], "job": a["key"], "owner": m["jobjson"] if m else owner, "task": tid,
                 "kind": a["kind"], "java": a["java"], "started": time.time(), "booting": True, "pid": os.getpid(),
                 "repo": a.get("repo"), "checkout": a.get("checkout"), "log": str(a["log"])}))
+        if branch:
+            branch_infra_record(tid, wt, branch)
         create_dbs([d for a in apps for d in a["dbs"]])
         subprocess.run(["docker", "network", "create", "--label", f"sf.task={tid}", network], capture_output=True)
+    if branch:
+        branch_infra_start(tid, wt, branch)
+        texts = "\n".join(stack.app_text(a["def"], a["context"]) for a in apps)
+        needed = sorted(set(needed) | stack.mentions(texts, {n: stack.aliases(n, wcfg["services"][n]) for n in branch}))
+    with locked():
         connect(network, needed)
+    if generated:
+        run_info = json.loads((tdir / "verify-run.json").read_text())
+        run_info["generated"] = generated
+        (tdir / "verify-run.json").write_text(json.dumps(run_info, indent=2))
+        for name, made in generated.items():
+            print(f"GENERATED: {name} {' '.join(sorted(made))} (blank in the stack, test values; "
+                  f"verify-run.json has them, --arg {name}:KEY=value overrides)")
     run_file = run_dir / "compose.yml"
     run_file.write_text(json.dumps(stack.run_project(apps, network), indent=2))  # JSON is YAML
     dc = ["docker", "compose", "-p", project, "-f", str(run_file)]
@@ -1065,7 +1317,7 @@ def up(job_id, extra):
     for a in apps:
         print(f"APP: {a['name']} {a['kind']} http://localhost:{a['port']} "
               f"db {','.join(d['name'] for d in a['dbs']) or 'none'} log {a['log']}")
-    connected = [n for n in needed if n in running_services()]
+    connected = [n for n in needed if stack_containers(stack_project(), n, running=True)]
     if connected:
         print("STACK: " + " ".join(connected))
     mine = [a for a in apps if a["member"] and Path(a["member"]["repo"]).resolve() == REPO.resolve()]
@@ -1184,17 +1436,24 @@ def logs(job_id, service=None):
 
 def exec_in(job_id, svc, cmd):
     """A command in one of the stack's infrastructure services (never an app of the run)."""
-    if svc not in stack.infra_names(stack_config()):
-        die(f"{svc} isn't an infrastructure service of {stack_dir()}: "
-            f"{', '.join(stack.infra_names(stack_config()))}")
+    tid = task(job_id)[1]
+    rec = branch_record(tid) or {}
+    names = sorted(set(stack.infra_names(stack_config())) | set(rec.get("services") or {}))
+    svc = svc[len(STACK_PREFIX):] if svc.startswith(STACK_PREFIX) else svc
+    if svc not in names:
+        die(f"{svc} isn't an infrastructure service of {stack_dir()}: {', '.join(names)}")
     if not task_apps(job_id):
         die(f"nothing of the task runs; verify {job_id} up first")
-    r = compose("exec", "-T", svc, *cmd, check=False)
+    cid = stack_containers(stack_project(), svc, running=True)
+    if not cid:
+        die(f"{svc} isn't running in the stack")
+    r = subprocess.run(["docker", "exec", "-i", cid[0], *cmd], capture_output=True, text=True)
     print(r.stdout + r.stderr, end="")
     sys.exit(r.returncode)
 
 
 FAULTS = {"stop": "start", "pause": "unpause"}  # a fault and the action that lifts it
+STACK_PREFIX = "stack:"  # `fault stack:<service>`: the stack's own container, never the run's copy
 
 
 def faults_path(tid):
@@ -1202,29 +1461,60 @@ def faults_path(tid):
 
 
 def fault_target(tid, svc):
-    """(docker compose command prefix, where) for svc: an app of this task's run (also a stopped
-    one), else a service of the stack (infrastructure or a running service)."""
+    """(docker compose command prefix, where, containers) for svc: `stack:<name>` is the stack's
+    own container of name (also one the task's branch started); otherwise an app of this task's
+    run (also a stopped one), else a service of the stack (infrastructure or a running service)."""
+    if svc.startswith(STACK_PREFIX):
+        name = svc[len(STACK_PREFIX):]
+        if name not in stack_services(tid):
+            die(f"{name} is no service of the stack {stack_dir()}: {', '.join(sorted(stack_services(tid)))}")
+        cids = stack_containers(stack_project(), name)
+        if not cids:
+            die(f"the stack has no container of {name} (project {stack_project()}); is it started?")
+        return None, "stack", cids
     for _, l in leases():
         if l.get("task") == tid and l.get("service") == svc:
             run_file = RUN / "projects" / l["project"] / "compose.yml"
-            return ["docker", "compose", "-p", l["project"], "-f", str(run_file)], "run"
-    if svc in (stack_config().get("services") or {}):
-        return None, "stack"
-    die(f"{svc} is neither an app of this task's run nor a service of the stack {stack_dir()}")
+            return ["docker", "compose", "-p", l["project"], "-f", str(run_file)], "run", []
+    if svc in stack_services(tid):
+        return None, "stack", stack_containers(stack_project(), svc)
+    die(f"{svc} is neither an app of this task's run nor a service of the stack {stack_dir()} "
+        f"(the stack's own container of a service the run also runs: {STACK_PREFIX}<service>)")
+
+
+def docker_action(action, cids):
+    """docker stop|start|pause|unpause on containers; (returncode, output)."""
+    if not cids:
+        return 1, "no container"
+    r = subprocess.run(["docker", action, *cids], capture_output=True, text=True)
+    return r.returncode, (r.stderr or r.stdout).strip()
 
 
 def apply_fault(tid, svc, action):
-    dc, where = fault_target(tid, svc)
-    res = (subprocess.run([*dc, action, svc], capture_output=True, text=True) if dc
-           else compose(action, svc, check=False))
-    if res.returncode != 0:
-        die(f"{action} {svc} failed: {(res.stderr or res.stdout).strip()[-400:]}")
-    return where
+    dc, where, cids = fault_target(tid, svc)
+    if dc:
+        res = subprocess.run([*dc, action, svc], capture_output=True, text=True)
+        code, out = res.returncode, (res.stderr or res.stdout).strip()
+    else:
+        code, out = docker_action(action, cids)
+    if code != 0:
+        die(f"{action} {svc} failed: {out[-400:]}")
+    return where, cids
+
+
+def held_faults(path):
+    """{service: {"action", "containers"}} of a task's faults file (older files: {service: action})."""
+    try:
+        held = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return {s: v if isinstance(v, dict) else {"action": v, "containers": []} for s, v in held.items()}
 
 
 def fault(job_id, svc, action):
     """Cause (stop, pause) or lift (start, unpause) a real outage of svc for a failure scenario.
-    Faults still in place are lifted by `down`, so a run never leaves the stack broken."""
+    Faults still in place are lifted by `down` (and `gc` once the task is gone), so a run never
+    leaves the stack broken."""
     if action not in {*FAULTS, *FAULTS.values()}:
         die("fault takes stop, start, pause or unpause")
     _, tid, _ = task(job_id)
@@ -1233,10 +1523,10 @@ def fault(job_id, svc, action):
     with locked():
         path = faults_path(tid)
         path.parent.mkdir(parents=True, exist_ok=True)
-        held = json.loads(path.read_text()) if path.exists() else {}
-        where = apply_fault(tid, svc, action)
+        held = held_faults(path)
+        where, cids = apply_fault(tid, svc, action)
         if action in FAULTS:
-            held[svc] = action
+            held[svc] = {"action": action, "containers": cids}
         else:
             held.pop(svc, None)
         if held:
@@ -1247,21 +1537,43 @@ def fault(job_id, svc, action):
                                                 if action in FAULTS else " (lifted)"))
 
 
-def lift_faults(tid):
-    path = faults_path(tid)
+def lift_faults(tid, path=None):
+    path = path or faults_path(tid)
     if not path.exists():
         return
-    for svc, action in json.loads(path.read_text()).items():
-        try:
-            dc, _ = fault_target(tid, svc)
-        except SystemExit:
-            continue
-        lift = FAULTS[action]
-        res = (subprocess.run([*dc, lift, svc], capture_output=True, text=True) if dc
-               else compose(lift, svc, check=False))
-        print(f"verify: {svc}: {lift} " + ("(fault lifted)" if res.returncode == 0
-                                            else f"failed: {(res.stderr or res.stdout).strip()[-200:]}"))
+    for svc, f in held_faults(path).items():
+        lift = FAULTS[f["action"]]
+        if f["containers"]:  # the stack's own containers: lifted by id, from any repo's gc
+            code, out = docker_action(lift, f["containers"])
+        else:
+            try:
+                dc, _, cids = fault_target(tid, svc)
+            except SystemExit:
+                continue
+            if dc:
+                res = subprocess.run([*dc, lift, svc], capture_output=True, text=True)
+                code, out = res.returncode, (res.stderr or res.stdout).strip()
+            else:
+                code, out = docker_action(lift, cids)
+        print(f"verify: {svc}: {lift} " + ("(fault lifted)" if code == 0 else f"failed: {out[-200:]}"))
     path.unlink(missing_ok=True)
+
+
+def orphans_cleanup():
+    """Faults and branch infrastructure of tasks that hold no lease any more (a verifier that
+    died before `down`): lifted and restored. Caller holds the lock."""
+    live = {l.get("task") for _, l in leases()}
+    for path in sorted((RUN / "faults").glob("*.json")) if (RUN / "faults").exists() else []:
+        if not any(faults_path(t) == path for t in live if t):
+            lift_faults("", path)
+    for path in sorted((RUN / "branch-infra").glob("*.json")) if (RUN / "branch-infra").exists() else []:
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            path.unlink(missing_ok=True)
+            continue
+        if rec.get("task") not in live:
+            restore_branch_infra(rec["task"])
 
 
 def down_task(tid, quiet=False):
@@ -1270,6 +1582,7 @@ def down_task(tid, quiet=False):
         for path, lease in leases():
             if lease.get("task") == tid:
                 release(path, lease)
+        restore_branch_infra(tid)
         infra_maybe_down()
     if not quiet:
         print("verify: stopped every app of the task")
@@ -1285,6 +1598,12 @@ def ps():
         state = "booting" if l.get("booting") else "running" if alive(l) else "dead"
         print(f"{l['service']:20} {l['job']:12} port {l['port']}  db {','.join(d['name'] for d in l.get('dbs') or []) or '-'}"
               f"  {state}  {int((time.time() - l['started']) / 60)} min  ({l.get('project', '')})")
+    for path in sorted((RUN / "branch-infra").glob("*.json")) if (RUN / "branch-infra").exists() else []:
+        try:
+            rec = json.loads(path.read_text())
+            print(f"BRANCH-INFRA: {' '.join(rec['services'])} from {rec['worktree']} ({rec['task']})")
+        except (OSError, ValueError, KeyError):
+            continue
     print(f"verify: {len(rows)} app(s); stack {stack_dir()}; infra {'up' if infra_running() else 'down'}"
           f"{' (started by the factory)' if started_by_factory() else ''}")
 
