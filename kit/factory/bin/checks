@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""The builder's full checks, in the background, so it never waits minutes on one silent command.
+
+Usage (with the job's worktree as the working directory):
+  factory/bin/checks start          start factory/checks.sh in the background (one run at a time)
+  factory/bin/checks wait [<s>]     wait up to <s> seconds (default 100): CHECKS: RUNNING, PASS or
+                                    FAIL (with the cause and the log's tail) on the first line
+
+A full build takes minutes; an agent whose Bash call waits that long in silence is stopped as
+stalled. `wait` returns well inside the Bash tool's default timeout: call it again on RUNNING.
+The run's record (commit, clean tree, checks) sits in the worktree's git dir, outside the tree;
+the builder's Stop hook (gate --hook) reuses a finished run on the same state instead of
+building again, and the gate reuses the hook's.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import checklog  # noqa: E402
+
+FACTORY = Path(__file__).resolve().parents[1]
+CHECKS = FACTORY / "checks.sh"
+TAIL = 30
+
+
+def git(*args):
+    res = subprocess.run(["git", *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        sys.exit(f"checks: `git {' '.join(args)}` failed: {res.stderr.strip()}")
+    return res.stdout.strip()
+
+
+def files():
+    d = Path(git("rev-parse", "--absolute-git-dir"))
+    return d / "factory-checks.json", d / "factory-checks.log", d / "factory-checks.exit"
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def start():
+    record, log, exit_file = files()
+    try:
+        old = json.loads(record.read_text())
+    except (OSError, ValueError):
+        old = None
+    if old and not exit_file.exists() and alive(old["pid"]):
+        print(f"CHECKS: RUNNING (started {int(time.time() - old['started'])}s ago; call `wait`)")
+        return
+    exit_file.unlink(missing_ok=True)
+    with open(log, "w") as out:
+        proc = subprocess.Popen(
+            ["bash", "-c", 'bash "$1"; echo $? > "$2.tmp" && mv "$2.tmp" "$2"', "checks", str(CHECKS), str(exit_file)],
+            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    record.write_text(json.dumps({
+        "pid": proc.pid, "started": time.time(), "commit": git("rev-parse", "HEAD"),
+        "clean": not git("status", "--porcelain"), "checks": checklog.checks_sha(FACTORY)}))
+    print(f"CHECKS: STARTED (log {log}); now `factory/bin/checks wait` until PASS or FAIL")
+
+
+def wait(seconds):
+    record, log, exit_file = files()
+    try:
+        run = json.loads(record.read_text())
+    except (OSError, ValueError):
+        sys.exit("CHECKS: NONE: nothing started here; run `factory/bin/checks start` first")
+    deadline = time.monotonic() + seconds
+    while not exit_file.exists() and alive(run["pid"]) and time.monotonic() < deadline:
+        time.sleep(2)
+    text = log.read_text(errors="replace") if log.exists() else ""
+    elapsed = int(time.time() - run["started"])
+    if not exit_file.exists():
+        if alive(run["pid"]):
+            last = next((l for l in reversed(text.splitlines()) if l.strip()), "")
+            print(f"CHECKS: RUNNING ({elapsed}s): call `wait` again. Last line: {last[:200]}")
+            return 0
+        print(f"CHECKS: KILLED after {elapsed}s, no result: run `factory/bin/checks start` again")
+        return 1
+    code = int(exit_file.read_text().strip() or 1)
+    tail = "\n".join(text.rstrip().splitlines()[-TAIL:])
+    if code == 0:
+        print(f"CHECKS: PASS in {elapsed}s (commit {run['commit'][:7]})")
+        return 0
+    print(f"CHECKS: FAIL, exit {code} in {elapsed}s (full log: {log})\n\n{checklog.section(text)}\n{tail}")
+    return 1
+
+
+def main(argv):
+    if argv == ["start"]:
+        start()
+    elif argv[:1] == ["wait"] and len(argv) <= 2:
+        sys.exit(wait(min(int(argv[1]), 110) if len(argv) == 2 else 100))
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

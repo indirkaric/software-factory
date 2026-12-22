@@ -10,8 +10,12 @@ failures. environment(log) is the matched line when the failure is the environme
 checkstyle violation failed: the gate runs such a build once more instead of failing the branch.
 """
 
+import hashlib
+import json
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 ENVIRONMENT = re.compile(
     r"ContainerLaunchException|Could not connect to Ryuk|Timed out waiting for container port"
@@ -85,6 +89,33 @@ def cause(log):
     if last.startswith("checks: ") and not last.endswith(")"):
         out.append(f"Factory check: `{_clip(last)}`")
     return out
+
+
+def checks_sha(factory):
+    """What the checks are: a run is reused only while checks.sh and config.json stay the same."""
+    h = hashlib.sha1()
+    for f in (factory / "checks.sh", factory / "checks-python.sh", factory / "config.json"):
+        if f.exists():
+            h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def finished(worktree, factory):
+    """The builder's finished background run (factory/bin/checks) for the worktree's current state
+    (same commit, clean tree, same checks) as {"code", "log", "seconds"}, or None."""
+    def g(*args):
+        return subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True).stdout.strip()
+    d = Path(g("rev-parse", "--absolute-git-dir") or "/nonexistent")
+    try:
+        run = json.loads((d / "factory-checks.json").read_text())
+        code = int((d / "factory-checks.exit").read_text().strip())
+        log = (d / "factory-checks.log").read_text(errors="replace")
+    except (OSError, ValueError):
+        return None
+    if (run.get("commit") != g("rev-parse", "HEAD") or not run.get("clean") or g("status", "--porcelain")
+            or run.get("checks") != checks_sha(factory)):
+        return None
+    return {"code": code, "log": log, "seconds": int((d / "factory-checks.exit").stat().st_mtime - run["started"])}
 
 
 def section(log):

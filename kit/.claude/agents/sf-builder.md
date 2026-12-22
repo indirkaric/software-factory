@@ -123,12 +123,10 @@ every class you added or changed; `checks.sh` fails the branch when an added cla
 no `<Class>Test`. A controller test sends each request body and asserts each status and response
 body. Run Maven only as `<main checkout>/factory/bin/mvn` (it waits for the gate's run here):
 iterate with `cd <worktree> && <main checkout>/factory/bin/mvn -o -q test -Dtest=<Class>` and
-`… checkstyle:check`. Then run the full checks exactly as the gate will:
-
-```bash
-cd <worktree> && bash <main checkout>/factory/checks.sh
-```
-
+`… checkstyle:check`. Then the full checks, exactly as the gate runs them, in the background (a Bash
+call silent for minutes gets you stopped as stalled; never wait on `checks.sh` or `sleep`):
+`cd <worktree> && <main checkout>/factory/bin/checks start`, then `… factory/bin/checks wait`, again
+on each `CHECKS: RUNNING` (it returns within 2 minutes) until `PASS` or `FAIL` (cause, log tail).
 It must pass: the gate runs exactly this after you finish, and reviewers only start once it
 passes. A new dependency missing offline: `… factory/bin/mvn -q dependency:go-offline` once.
 
