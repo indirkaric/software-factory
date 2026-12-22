@@ -137,7 +137,7 @@ class OwnStackInDocker(unittest.TestCase):
 
     def cleanup(self):
         self.verify("gc", check=False)
-        run("docker", "compose", "-p", self.name, "down", "-v", cwd=self.repo, check=False)
+        run("docker", "compose", "-p", self.name, "down", "-v", "--remove-orphans", cwd=self.repo, check=False)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def verify(self, *args, check=True):
@@ -221,6 +221,94 @@ class OwnAdminUserInDocker(OwnStackInDocker):
     COMPOSE = COMPOSE.replace("      POSTGRES_PASSWORD: postgres\n",
                               "      POSTGRES_USER: shop_admin\n      POSTGRES_PASSWORD: postgres\n", 1) \
                      .replace("pg_isready -U postgres", "pg_isready -U shop_admin", 1)
+
+
+MAIL = """  mail:
+    image: postgres:16-alpine
+    entrypoint: ["sleep", "3600"]
+    volumes:
+      - ./infra/mail.conf:/mail.conf:ro
+"""
+CACHE = """  cache:
+    image: postgres:16-alpine
+    entrypoint: ["sleep", "3600"]
+    volumes:
+      - ./infra/cache.conf:/cache.conf:ro
+"""
+
+
+@unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
+class BranchInfraInDocker(OwnStackInDocker):
+    """The job adds an infra service (cache), changes a file another one mounts (mail) and the
+    api leaves a secret blank: up starts both from the branch in the stack's project, gives the
+    api a test value; `fault stack:worker` stops the stack's own worker; down puts it all back."""
+    COMPOSE = COMPOSE.replace("  api:\n", MAIL + "  api:\n", 1) \
+                     .replace("      WORKER_URL: http://worker:8000\n",
+                              "      WORKER_URL: http://worker:8000\n      API_SECRET: ${API_SECRET:-}\n", 1)
+
+    @unittest.skip("covered by OwnStackInDocker")
+    def test_up_runs_the_branch_next_to_real_infra_and_down_cleans_up(self):
+        pass
+
+    @unittest.skip("covered by OwnStackInDocker")
+    def test_restart_gives_one_app_a_value_the_flow_created(self):
+        pass
+
+    @unittest.skip("covered by OwnStackInDocker")
+    def test_fault_causes_a_real_outage_and_down_lifts_it(self):
+        pass
+
+    @unittest.skip("covered by OwnStackInDocker")
+    def test_a_service_without_a_dockerfile_is_not_runnable(self):
+        pass
+
+    def stack(self, *args, check=True):
+        return run("docker", "compose", *args, cwd=self.repo, check=check)
+
+    def in_stack(self, svc, *cmd):
+        cid = run("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={self.name}",
+                  "--filter", f"label=com.docker.compose.service={svc}").stdout.split()
+        return run("docker", "exec", cid[0], *cmd).stdout.strip() if cid else None
+
+    def test_branch_infra_starts_from_the_worktree_and_down_restores_the_stack(self):
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        (self.repo / "infra").mkdir()
+        (self.repo / "infra/mail.conf").write_text("mail v1\n")
+        run(*g, "add", "-A", cwd=self.repo)
+        run(*g, "commit", "-q", "-m", "mail", cwd=self.repo)
+        run("git", "push", "-q", "origin", "main", cwd=self.repo)
+        run("git", "fetch", "-q", "origin", cwd=self.repo)
+        run(*g, "rebase", "-q", "origin/main", cwd=self.wt)
+        (self.wt / "infra/mail.conf").write_text("mail v2\n")
+        (self.wt / "infra/cache.conf").write_text("cache v1\n")
+        (self.wt / "docker-compose.yml").write_text(self.COMPOSE.replace("  api:\n", CACHE + "  api:\n", 1) % self.name)
+        run(*g, "add", "-A", cwd=self.wt)
+        run(*g, "commit", "-q", "-m", "cache and mail", cwd=self.wt)
+        self.stack("up", "-d", "mail", "worker")  # the stack runs mail and its own worker
+        pre = self.verify("preflight", "001-x").stdout
+        self.assertIn("BRANCH-INFRA: cache added", pre)
+        self.assertIn("BRANCH-INFRA: mail changed", pre)
+        out = self.verify("001-x", "up").stdout
+        self.assertIn("HEALTH: UP", out)
+        self.assertIn("GENERATED: api API_SECRET", out)
+        self.assertEqual("mail v2", self.in_stack("mail", "cat", "/mail.conf"), "the branch's file")
+        self.assertEqual("cache v1", self.in_stack("cache", "cat", "/cache.conf"), "the branch's new service")
+        cid = run("docker", "ps", "-q", "--filter", "label=com.docker.compose.service=api",
+                  "--filter", "label=sf.task").stdout.split()[0]
+        self.assertTrue(run("docker", "exec", cid, "printenv", "API_SECRET").stdout.strip().startswith("sfv-test-"))
+        api = [l for l in out.splitlines() if l.startswith("APP: api")][0].split()[3]
+        self.assertIn("FAULT: stack:worker (stack) stop", self.verify("001-x", "fault", "stack:worker", "stop").stdout)
+        running = self.stack("ps", "--status", "running", "--services").stdout.split()
+        self.assertNotIn("worker", running, "the stack's own worker is down")
+        self.assertEqual("pong worker-v1", get(api + "/worker"), "the run's worker is untouched")
+        self.assertIn("FAULT: stack:cache (stack) pause", self.verify("001-x", "fault", "stack:cache", "pause").stdout)
+        down = self.verify("001-x", "down").stdout
+        self.assertIn("stack:worker: start (fault lifted)", down)
+        self.assertIn("cache: removed", down)
+        self.assertIn("mail: restored", down)
+        self.assertIsNone(self.in_stack("cache", "true"), "the added service is gone")
+        self.assertEqual("mail v1", self.in_stack("mail", "cat", "/mail.conf"), "the stack's own file again")
+        self.assertIn("worker", self.stack("ps", "--status", "running", "--services").stdout.split())
 
 
 DEV_COMPOSE = """name: %s

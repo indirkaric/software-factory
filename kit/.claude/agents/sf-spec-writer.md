@@ -127,9 +127,9 @@ approver check the diff against this list.
 
 ## Local check
 The ticket's proof in Docker (the factory builds this service from the job branch with its own
-Dockerfile and compose block, next to the real infrastructure and services): never skipped, and
-a merge gate. First, per service the task doesn't change that a scenario relies on (it runs from
-its own image): `REQUIRES: <service> <sha> GET <path> (PR #<n>)`, the commit it needs
+Dockerfile and compose block, next to the real infrastructure and services; infra the branch
+adds or changes in the stack's own compose or `infra/` starts from the branch too): never
+skipped. First, per service the task doesn't change that a scenario relies on (its own image): `REQUIRES: <service> <sha> GET <path> (PR #<n>)`, the commit it needs
 (`git -C "$(<main checkout>/factory/bin/job where <service>)" log origin/main`) and a GET this
 service calls there (prefix included, `{id}` kept); the factory checks the container has it and
 calls the GET before any check, so never only an Assumption.
@@ -143,7 +143,8 @@ requests (method, path with query, exact JSON body, expected status, response fi
 used. Cover every kind that applies:
 - `happy`: end to end, through the real entry point (HTTP call, real producer, scheduler);
 - `failure`: every failure path the feature handles, caused for real: an outage (`verify <job>
-  fault <service> stop`, then `start`), invalid input, an exceeded limit, an expired token;
+  fault <service> stop`, then `start`; the stack's own container, what stack infra observes:
+  `fault stack:<service> stop`), invalid input, an exceeded limit, an expired token;
 - `edge`: duplicates and redelivery, repeats, out-of-order or late events, min/max, empty;
 - `transition`, `forbidden`: every allowed transition; every forbidden one stays unchanged;
 - `auth`: 401 without credentials, 403 per role that must not pass, other tenants' data unseen;
@@ -171,8 +172,7 @@ decision here goes to a human).
 ## Rules
 
 - Don't stop to ask (intake already asked the author): make the calls, list them under Assumptions.
-- Prefer the smallest change that fully meets the scope. No options, fallbacks
-  or "nice to have" extras.
+- Prefer the smallest change that fully meets the scope. No options, fallbacks or extras.
 - Scenarios run through the real system. Publishing to Kafka or writing to a database by hand,
   disabling a listener (`auto-startup=false`) or stopping a service to avoid its effect is a
   shortcut: only with `SHORTCUT: <why no real trigger exists>`. Make a slow real path fast with

@@ -102,5 +102,20 @@ another task's run; `url` overrides both); `format: form` sends a form instead o
 `verify preflight [<job>]`, `verify <job> up | auth <role> | token <role> | exec <infra> <cmd> |
 fault <service> stop|start|pause|unpause | logs [<service>] | smoke | down`, `verify ps`,
 `verify gc`. `fault` takes an app of the run or a stack service (Mailpit, Redis, another
-service); `down` lifts any fault still in place, and `gc` leaves an app stopped by `fault` alone. Exit 3: the environment; exit 4:
-not runnable (the job's fault); exit 1: build or boot failed (the job's fault).
+service); `fault stack:<service>` is always the stack's own container of a service the run also
+runs (what the stack's Prometheus scrapes). `down` lifts any fault still in place, `gc` lifts
+those of a task that is gone and leaves an app stopped by `fault` alone. Exit 3: the
+environment; exit 4: not runnable (the job's fault); exit 1: build or boot failed (the job's
+fault).
+
+## Infrastructure from the branch
+
+A job of the stack's own repo that adds or changes an infrastructure service (a compose block,
+or a file under `infra/`, `docker-mounts/` or anywhere a service bind-mounts) gets those
+services started from its worktree in the stack's compose project, same name and networks
+(`BRANCH-INFRA: <service> added|changed`, also in `preflight <job>`); one that doesn't come up
+is a FAIL. `down` (or `gc` once the task is gone) removes an added service (named volumes kept)
+and recreates a changed one from the stack's checkout. Two tasks can't change the same service
+at once (exit 3). An environment value an app's compose block leaves blank (`KEY: ${KEY:-}`,
+nothing in `.env`; not a path, URL, host or port) gets a generated test value (`GENERATED:`
+lines, values in `verify-run.json`); `--arg` overrides it.
