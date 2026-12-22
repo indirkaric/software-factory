@@ -43,7 +43,8 @@ Usage:
                                  is refused until spec.md's `reference` files are all copied
   job refresh <job>              re-read the issue into issue.md, fast-forward the main checkout
                                  (before every intake spawn)
-  job reserve <job> changeset    the job's Liquibase changeset number (reserved once, never shared)
+  job reserve <job> changeset [<module>]   the job's Liquibase changeset number (reserved once,
+                                 never shared); in a multi-module repo, per module
   job retry <job>                needs-human → verify, when the local check was skipped (VERIFY: SKIP)
                                  and `verify preflight <job>` passes now; same round, no rebuild
   job reverify <job>             the environment was fixed after a SKIP: the task's jobs (in verify,
@@ -112,6 +113,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import modules  # noqa: E402
 import services  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -1384,14 +1386,27 @@ def changeset_numbers(tree_files):
     return [m.group(1) for f in tree_files if (m := re.match(r"(\d+)-", Path(f).name))]
 
 
-def cmd_reserve(job, what):
+def cmd_reserve(job, what, module=None):
     """Reserve the next Liquibase changeset number for this job, so parallel jobs never pick
-    the same one. The same job gets the same number every time."""
+    the same one. The same job gets the same number every time. In a multi-module repo each
+    module numbers its own changesets: name the module (a folder its pom.xml lists)."""
     require(what == "changeset", "reserve what? only `changeset`")
-    if job.get("changeset"):
-        print(job["changeset"])
-        return
+    mods = modules.modules(REPO)
     rel = CONFIG.get("changeset_dir", "src/main/resources/liquibase/changes")
+    if module is None:
+        require(not mods or (REPO / rel).is_dir(),
+                f"this repo has Maven modules ({', '.join(mods)}): `job reserve {job['id']} changeset <module>`")
+    else:
+        module = module.strip("/")
+        require(module in mods, f"{module} is not a Maven module of this repo ({', '.join(mods) or 'none'})")
+        rel = f"{module}/{rel}"
+
+    def reserved(j):
+        return j.get("changeset") if module is None else j.get("changesets", {}).get(module)
+
+    if reserved(job):
+        print(reserved(job))
+        return
     with open(JOBS / ".reserve.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         run(["git", "fetch", "origin", BASE], retry=True)
@@ -1400,15 +1415,19 @@ def cmd_reserve(job, what):
         for j in all_jobs():
             if j["id"] == job["id"] or j["stage"] in TERMINAL:
                 continue
-            if j.get("changeset"):
-                taken.append(j["changeset"])
+            if reserved(j):
+                taken.append(reserved(j))
             wt = Path(j["worktree"]) / rel
             if wt.is_dir():  # jobs from before reservations
                 taken += changeset_numbers(p.name for p in wt.iterdir())
         width = max((len(n) for n in taken), default=4)
-        job["changeset"] = f"{max((int(n) for n in taken), default=0) + 1:0{width}d}"
+        number = f"{max((int(n) for n in taken), default=0) + 1:0{width}d}"
+        if module is None:
+            job["changeset"] = number
+        else:
+            job.setdefault("changesets", {})[module] = number
         save(job)
-    print(job["changeset"])
+    print(number)
 
 
 def cmd_create(number, task=None, reference=None):
@@ -3026,8 +3045,8 @@ def main(argv):
             cmd_ref(resolve(args[0]), args[1])
         elif cmd == "refresh" and len(args) == 1:
             cmd_refresh(resolve(args[0]))
-        elif cmd == "reserve" and len(args) == 2:
-            cmd_reserve(resolve(args[0]), args[1])
+        elif cmd == "reserve" and len(args) in (2, 3):
+            cmd_reserve(resolve(args[0]), *args[1:])
         elif cmd == "retry" and len(args) == 1:
             cmd_retry(resolve(args[0]))
         elif cmd == "reject" and len(args) == 1:

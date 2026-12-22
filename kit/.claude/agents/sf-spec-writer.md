@@ -102,9 +102,9 @@ Only when the change needs a new one: `NAME  Group,Group` lines for `permissions
 Only when the change touches persistence: the entity fields (name, Java type,
 column, nullability, constraints), the Liquibase changeset to add, and any new
 repository method or projection. Its number comes from
-`<main checkout>/factory/bin/job reserve <job id> changeset` (run it; parallel
-jobs never get the same one): one file `<number>-<what>.sql` under
-`liquibase/changes/`, included from `changelog.xml`. A MongoDB service (CLAUDE.md "Database:
+`<main checkout>/factory/bin/job reserve <job id> changeset` (run it; parallel jobs never get
+the same one; a multi-module repo: add the module, which numbers its own): one file
+`<number>-<what>.sql` under (that module's) `liquibase/changes/`, included from `changelog.xml`. A MongoDB service (CLAUDE.md "Database:
 MongoDB") has no changeset and no reserve: list the document fields (name, Java type, embedded
 classes), the indexes (`@Indexed`, `@CompoundIndex`) and the new repository methods instead.
 
