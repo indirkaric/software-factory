@@ -1,0 +1,189 @@
+"""factory/bin/gate and checklog: checks.md names the cause of a failure (failing module, test
+classes, root cause, environment), and the gate runs again instead of failing a branch on a killed
+run or a Testcontainers startup failure. The gate runs in a sandbox repo with a fake checks.sh
+that replays the logs queued in its folder, one per run.
+
+Run: python3 -m unittest discover -s tests
+"""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from factory_harness import git, identity
+
+BIN = Path(__file__).resolve().parents[1] / "kit/factory/bin"
+
+TEST_FAILURE = """[INFO] Running com.x.webhook.service.SendServiceTest
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.4 s <<< FAILURE! -- in com.x.webhook.service.SendServiceTest
+[ERROR] com.x.webhook.service.SendServiceTest.sends -- Time elapsed: 0.1 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <200> but was: <500>
+\tat org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:151)
+[INFO] Reactor Summary for relay 1.0.0:
+[INFO] common ............................................. SUCCESS [  3.1 s]
+[INFO] webhook-service .................................... FAILURE [ 41.0 s]
+[INFO] dispatcher ......................................... SKIPPED
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project webhook-service: There are test failures.
+"""
+
+CONTAINER_FAILURE = """[INFO] Running com.x.limit.RedisLimiterIT
+[ERROR] Tests run: 2, Failures: 0, Errors: 2, Skipped: 0, Time elapsed: 61 s <<< ERROR! -- in com.x.limit.RedisLimiterIT
+[ERROR] com.x.limit.RedisLimiterIT.limits -- Time elapsed: 60 s <<< ERROR!
+java.lang.IllegalStateException: Failed to load ApplicationContext
+\tat org.springframework.test.context.cache.DefaultCacheAwareContextLoaderDelegate.loadContext(X.java:180)
+Caused by: org.testcontainers.containers.ContainerLaunchException: Container startup failed for image redis:7.4
+\tat org.testcontainers.containers.GenericContainer.doStart(GenericContainer.java:359)
+Caused by: org.testcontainers.containers.ContainerLaunchException: Timed out waiting for container port to open (localhost ports: [32771] should be listening)
+\tat org.testcontainers.containers.wait.strategy.HostPortWaitStrategy.waitUntilReady(H.java:112)
+\t... 12 more
+[INFO] rate-limit-redis ................................... FAILURE [ 75.2 s]
+"""
+
+COMPILE_FAILURE = """[ERROR] COMPILATION ERROR :
+[ERROR] /w/src/main/java/com/x/service/Send.java:[12,8] cannot find symbol
+[INFO] BUILD FAILURE
+"""
+
+FACTORY_CHECK_FAILURE = """[INFO] BUILD SUCCESS
+checks: changed modules only: -pl a -am -amd
+checks: coverage floor ok (0.80)
+checks: classes added without their unit test:
+  a/src/main/java/x/service/Send.java
+"""
+
+
+def load_checklog():
+    loader = importlib.machinery.SourceFileLoader("sf_checklog", str(BIN / "checklog.py"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("sf_checklog", loader))
+    loader.exec_module(module)
+    return module
+
+
+class CauseTest(unittest.TestCase):
+    def setUp(self):
+        self.log = load_checklog()
+
+    def test_a_test_failure_names_the_module_and_the_class(self):
+        cause = "\n".join(self.log.cause(TEST_FAILURE))
+        self.assertIn("Failing modules: `webhook-service`", cause)
+        self.assertIn("`com.x.webhook.service.SendServiceTest`", cause)
+        self.assertNotIn("environment", cause)
+        self.assertIsNone(self.log.environment(TEST_FAILURE))
+
+    def test_a_container_failure_is_the_environment_with_its_root_cause(self):
+        cause = "\n".join(self.log.cause(CONTAINER_FAILURE))
+        self.assertIn("**environment**", cause)
+        self.assertIn("`rate-limit-redis`", cause)
+        self.assertIn("Root cause: `org.testcontainers.containers.ContainerLaunchException: Timed out waiting", cause)
+        self.assertIn("ContainerLaunchException", self.log.environment(CONTAINER_FAILURE))
+
+    def test_a_container_failure_next_to_a_test_failure_is_not_the_environment(self):
+        self.assertIsNone(self.log.environment(CONTAINER_FAILURE + TEST_FAILURE))
+
+    def test_compile_and_factory_check_failures(self):
+        self.assertIn("Compile error: `/w/src/main/java/com/x/service/Send.java:[12,8] cannot find symbol`",
+                      self.log.cause(COMPILE_FAILURE))
+        self.assertEqual(["Factory check: `checks: classes added without their unit test:`"],
+                         self.log.cause(FACTORY_CHECK_FAILURE))
+
+    def test_an_unknown_failure_says_so(self):
+        self.assertIn("Not recognised", self.log.section("something broke\n"))
+
+
+FAKE_CHECKS = """#!/usr/bin/env bash
+# Replays the oldest queued run: <n>.log is the output, <n>.code the exit code.
+q="$(dirname "$0")/queue"
+next="$(ls "$q" | grep '\\.log$' | sort -n | head -1)"
+cat "$q/$next"; code="$(cat "$q/${next%.log}.code")"; rm "$q/$next" "$q/${next%.log}.code"
+echo run >> "$(dirname "$0")/runs"
+exit "$code"
+"""
+
+
+class GateCase(unittest.TestCase):
+    """A service with factory/bin/{gate,checklog.py}, a fake checks.sh and a job on round 1."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        origin = self.tmp / "origin.git"
+        git(self.tmp, "init", "-q", "--bare", "--initial-branch=main", str(origin))
+        self.repo = self.tmp / "service"
+        git(self.tmp, "clone", "-q", str(origin), str(self.repo))
+        identity(self.repo)
+        git(self.repo, "checkout", "-q", "-b", "main")
+        (self.repo / ".gitignore").write_text("factory/\n.worktrees/\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "init")
+        git(self.repo, "push", "-q", "origin", "main")
+        self.factory = self.repo / "factory"
+        (self.factory / "bin").mkdir(parents=True)
+        for name in ("gate", "checklog.py"):
+            shutil.copy(BIN / name, self.factory / "bin" / name)
+        (self.factory / "config.json").write_text(json.dumps({"base_branch": "main", "protected_paths": []}))
+        (self.factory / "checks.sh").write_text(FAKE_CHECKS)
+        (self.factory / "queue").mkdir()
+        self.worktree = self.repo / ".worktrees/001-x"
+        git(self.repo, "worktree", "add", "-q", "-b", "factory/001-x", str(self.worktree), "origin/main")
+        identity(self.worktree)
+        (self.worktree / "a.txt").write_text("a\n")
+        git(self.worktree, "add", ".")
+        git(self.worktree, "commit", "-qm", "work")
+        self.round = self.factory / "jobs/001-x/round-1"
+        self.round.mkdir(parents=True)
+        (self.round.parent / "job.json").write_text(json.dumps({"worktree": str(self.worktree), "round": 1}))
+
+    def queue(self, *runs):
+        """Runs checks.sh will replay, as (exit code, log)."""
+        have = len(list((self.factory / "queue").glob("*.log")))
+        for i, (code, log) in enumerate(runs, start=have):
+            (self.factory / "queue" / f"{i}.log").write_text(log)
+            (self.factory / "queue" / f"{i}.code").write_text(str(code))
+
+    def hook_run(self, code, log):
+        """The builder's Stop hook ran checks.sh on this exact commit."""
+        h = hashlib.sha1()
+        for name in ("checks.sh", "checks-python.sh", "config.json"):
+            if (self.factory / name).exists():
+                h.update((self.factory / name).read_bytes())
+        checks = h.hexdigest()
+        (self.round / ".hook-checks.json").write_text(json.dumps({
+            "commit": git(self.worktree, "rev-parse", "HEAD"), "clean": True, "checks": checks,
+            "code": code, "log": log, "seconds": 5}))
+
+    def gate(self, *args):
+        res = subprocess.run([str(self.factory / "bin/gate"), "001-x", *args], capture_output=True, text=True)
+        return res.returncode, res.stdout + res.stderr
+
+    def runs(self):
+        f = self.factory / "runs"
+        return len(f.read_text().splitlines()) if f.exists() else 0
+
+    def checks_md(self, name="checks.md"):
+        return (self.round / name).read_text()
+
+
+class GateCauseTest(GateCase):
+    def test_checks_md_has_the_cause_of_a_failure(self):
+        self.queue((1, TEST_FAILURE))
+        code, out = self.gate()
+        self.assertEqual(1, code, out)
+        md = self.checks_md()
+        self.assertIn("## Cause\n- Failing modules: `webhook-service`", md)
+        self.assertLess(md.index("## Cause"), md.index("## checks.sh"))
+
+    def test_a_pass_has_no_cause(self):
+        self.queue((0, "[INFO] BUILD SUCCESS\n"))
+        self.assertEqual(0, self.gate()[0])
+        self.assertNotIn("## Cause", self.checks_md())
+
+
+if __name__ == "__main__":
+    unittest.main()

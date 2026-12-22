@@ -28,11 +28,14 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import checklog  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 FACTORY = REPO / "factory"
 CONFIG = json.loads((FACTORY / "config.json").read_text())
 CHECKS = FACTORY / "checks.sh"
-TAIL = 80
+TAIL = 40
 
 
 def die(msg):
@@ -141,7 +144,8 @@ def gate(job_id, merge):
         "## Summary\n" + "\n".join(f"- {s}" for s in summary) + "\n\n"
         "## Protected paths\n"
         + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
-        + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
+        + "\n\n" + (checklog.section(log) + "\n" if code != 0 else "")
+        + f"## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
     )
     print(f"GATE: {verdict} ({job_id} round {job['round']}, checks.sh exit {code} in {seconds}s"
           + (", reused the builder's run" if reused else "")
@@ -167,9 +171,10 @@ def hook():
             "commit": commit, "clean": clean(worktree), "checks": checks_sha(),
             "code": code, "log": log, "seconds": seconds}))
     if code != 0:
-        tail = "\n".join(log.rstrip().splitlines()[-40:])
+        tail = "\n".join(log.rstrip().splitlines()[-25:])
         print(f"factory/checks.sh fails in your worktree (exit {code}). The gate will reject this "
-              f"build. Fix it, or write STATUS: BLOCKED in build.md if you can't.\n\n{tail}",
+              f"build. Fix it, or write STATUS: BLOCKED in build.md if you can't.\n\n"
+              f"{checklog.section(log)}\n{tail}",
               file=sys.stderr)
         sys.exit(2)
 
