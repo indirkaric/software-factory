@@ -55,7 +55,8 @@ if keep:
             cfg[k] = old[k]
     # verify: the project's choices over the new defaults; risk never turns the check off any more
     v = {**cfg["verify"], **(old.get("verify") or {})}
-    v.pop("mode_by_risk", None)
+    for gone in ("mode_by_risk", "mode", "off_reason"):  # the local check is never off any more
+        v.pop(gone, None)
     # the old default infra (the development stack's db/auth/aws) is not a project's choice: in a
     # repo whose own compose files define none of them, the new default ([]) replaces it
     if v.get("infra") == ["db", "auth", "aws"] and own_services is not None \

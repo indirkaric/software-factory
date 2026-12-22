@@ -63,13 +63,14 @@ APPROVE only if all of these hold:
 - The final round's `checks.md` says `GATE: PASS`, every review in it is
   `VERDICT: PASS`, and no Note in them describes a real problem.
 - The change stays inside intake's Scope.
-- The final round's `verify.md` says `VERIFY: PASS`: the branch booted locally
-  and the calls returned what the spec says. Its `## Proof` has a ✅ block
-  (request body, status, response body) for every step of the spec's
-  `## Local check`, and the response bodies really show what each acceptance
-  criterion promises. A missing step or a vague block is an ESCALATE.
-  `VERIFY: OFF` (config.json turned the local check off for this risk) needs no
-  Proof: judge from the tests, the gate and the reviews, and say so in Why.
+- The scenario matrix is complete: spec.md's `### Scenarios` covers the happy path, every
+  failure path the diff handles (caused for real), the forbidden transitions, 401/403 and
+  the side effects; every acceptance criterion has a scenario or a reasoned `EXEMPT`; every
+  `SHORTCUT:` names why no real trigger exists. A gap is an ESCALATE.
+- The final round's `verify.md` says `VERIFY: PASS` (never OFF or SKIP: a SKIP waits for
+  `job reverify`). Its `## Proof` has a ✅ block per scenario (and per ADDED one) with the
+  trigger, request, status, response and each side effect where it landed, and they really
+  show what each acceptance criterion promises. A missing, vague or ❌ block is an ESCALATE.
 - Every class with logic the branch adds or changes has a unit test that
   asserts the new behaviour (spot-check two), and `checks.md` shows
   `mvn verify` passing with the test count.

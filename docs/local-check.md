@@ -9,16 +9,25 @@ Testcontainers tests stay, but they are not the proof: the run in Docker is.
 
 - Every job of every project gets the check, whatever its risk, language or repo layout.
   `intake.risk` never turns it off (`verify.mode_by_risk` is gone; `attach` drops it).
-- Every spec has a `## Local check`: requests, expected responses and side effects (a DB row, a
-  Kafka event, an email). `sf-verifier` runs all of it and writes a `## Proof` block per step.
+- Every spec's `## Local check` has a `### Scenarios` matrix: `S<k>. [<kind>] <what> → AC <n>`
+  rows covering the happy path, every failure path (caused for real), edge and ordering cases,
+  allowed and forbidden transitions, 401/403, downstream side effects and neighbours. Every
+  acceptance criterion has a scenario or an `EXEMPT: AC <n> — <why>`; `job next` refuses the
+  spec before the build otherwise.
+- Real triggers, no fakes: publishing an event or writing a row by hand, disabling a listener or
+  stopping a service to avoid its effect is a shortcut, allowed only with `SHORTCUT: <why>` on
+  the scenario. Slow paths are made fast with `--arg`, outages caused with `verify <job> fault`.
+- `sf-verifier` runs every scenario (and any it adds, `ADDED`) and writes a ✅/❌ `### S<k>.`
+  block per scenario. `job task-result` and the verify → approve move refuse a PASS with a
+  scenario missing, a ❌ block or an unjustified shortcut; `sf-reviewer-code` and `sf-approver`
+  check the matrix against the diff.
 - A service that can't run in Docker (no Dockerfile or compose block) is the job's to fix: the
   spec says so and the builder adds them. `verify up` exits 4 (`UP: NOT RUNNABLE`) → `FAIL`.
 - `SKIP` is only for the environment (docker down, a busy port, a stale `REQUIRES` service):
   the job stays in verify with `NEEDS:` lines; other jobs keep running.
 - No mocks: callees are real containers, never WireMock or stubs.
-- `off` is an explicit per-project opt-out: `"mode": "off"` with an `"off_reason"`. Without a
-  reason it is ignored. Every job then gets `VERIFY: OFF` with the reason and a warning in the
-  run; a task across services is always checked.
+- There is no opt-out: `VERIFY: OFF` is gone (`attach` drops `verify.mode` and `off_reason`).
+  A SKIP never merges: the job waits in verify until `job reverify` passes.
 
 ## Layouts
 
@@ -54,8 +63,6 @@ Kafka topics, Redis keys and mail are shared with the stack.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `full` | `off` only with `off_reason` |
-| `off_reason` | `""` | why this project has no local check |
 | `stack` | `auto` | `auto`, `self` or `dev` |
 | `dev_dir` | `<projects>/<DEV_REPO>` | the development repo |
 | `infra` | `[]` | stack services the check always needs; preflight checks exactly these |
@@ -87,11 +94,13 @@ credential. Tokens never go into a report.
 
 Keycloak users default to `admin`, `manager`, `user`, `basic` (password = name). `env:NAME`
 is read from the environment, then from the stack's `.env`. A token endpoint's `service` is
-called on the run's port when the task runs it, else on the stack's published port (`url`
-overrides both); `format: form` sends a form instead of JSON.
+called on this task's run while it runs and listens, else on the stack's published port (never
+another task's run; `url` overrides both); `format: form` sends a form instead of JSON.
 
 ## Commands
 
 `verify preflight [<job>]`, `verify <job> up | auth <role> | token <role> | exec <infra> <cmd> |
-logs [<service>] | smoke | down`, `verify ps`, `verify gc`. Exit 3: the environment; exit 4:
+fault <service> stop|start|pause|unpause | logs [<service>] | smoke | down`, `verify ps`,
+`verify gc`. `fault` takes an app of the run or a stack service (Mailpit, Redis, another
+service); `down` lifts any fault still in place, and `gc` leaves an app stopped by `fault` alone. Exit 3: the environment; exit 4:
 not runnable (the job's fault); exit 1: build or boot failed (the job's fault).

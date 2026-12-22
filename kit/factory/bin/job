@@ -10,7 +10,10 @@ orchestrator never improvises them.
 Usage:
   job next <job> <owner>         claim the job, apply every transition its files justify, print the
                                  next action: SPAWN/BUILDER + PROMPT, RUN, ASK + YES/NO, ALSO,
-                                 CONTEXT, SHOW, TELL, WAIT, DONE (or BUSY). The orchestrator's loop
+                                 CONTEXT, SHOW, TELL, WAIT, DONE (or BUSY). The orchestrator's loop.
+                                 spec → build needs a complete `### Scenarios` matrix (every AC
+                                 has a scenario or an EXEMPT); verify → approve a ✅ Proof block per
+                                 scenario, no ❌, no unjustified SHORTCUT
   job queue [<owner> [<issue>…]] what /software-factory run should do with each labeled issue (or
                                  only these); `mine` = this session drives it, `busy` = another's.
                                  Issues wait for `Depends on:/Blocked by:/After:` #N, owner/repo#N,
@@ -763,16 +766,10 @@ def cmd_task_result(job):
             f"{report.name} says PASS without a `## Proof` section; resume sf-verifier: write the request "
             "and response of every Local check step under ## Proof, then reply")
     if verdict == "PASS":
-        steps = sum(local_check_steps(Path(repo) / "factory/jobs" / j["id"] / "spec.md")
-                    for _, repo, j in task_members(job))
-        proof = section(report, "Proof")
-        blocks = re.findall(r"^### \d+\.", proof, re.M)
-        failed = re.findall(r"^### \d+\..*❌", proof, re.M)
-        require(len(blocks) >= steps and not failed,
-                f"{report.name} says PASS with {len(blocks)} `### <n>.` proof block(s)"
-                + (f", {len(failed)} of them ❌" if failed else "")
-                + f" for {steps} Local check step(s) in the task's specs; resume sf-verifier: run every "
-                "step, one ✅ block each, then reply")
+        problems = proof_problems(section(report, "Proof"), task_members(job))
+        require(not problems, f"{report.name} says PASS, but its ## Proof doesn't prove every scenario: "
+                + "; ".join(problems) + ". Resume sf-verifier: run every scenario of the matrix for real, "
+                "one ✅ block each (a scenario that fails is ❌ and the verdict FAIL), then reply")
     text = report.read_text()
     body = text.split("\n\n", 1)[1] if "\n\n" in text else ""
     members = task_members(job)
@@ -841,9 +838,130 @@ def cmd_reverify(job):
 
 
 def local_check_steps(spec):
-    """Numbered steps in spec.md's `## Local check` (0 for `none` or no spec)."""
+    """Numbered steps in spec.md's `## Local check` (0 for `none` or no spec): a spec written
+    before the scenario matrix, proven step by step."""
     body = section(spec, "Local check") if spec.exists() else None
     return len(re.findall(r"^\d+\.\s", body or "", re.M))
+
+
+SCENARIO_KINDS = ("happy", "failure", "edge", "transition", "forbidden", "auth", "side-effect", "regression")
+
+
+def scenarios(spec):
+    """spec.md's scenario matrix (`### Scenarios` in `## Local check`) or None without one:
+    {"rows": {k: {"kind", "title", "acs", "shortcut"}}, "exempt": {ac: why}, "problems": [...]}.
+    A row: `S<k>. [<kind>] <what it proves> → AC <n>[, <n>]`; its indented lines below it may
+    hold `SHORTCUT: <why no real trigger exists>`. `EXEMPT: AC <n>[, <n>] — <why>` lines."""
+    body = section(spec, "Local check") if spec.exists() else None
+    m = re.search(r"^### Scenarios[ \t]*\n(.*?)(?=^### |\Z)", body or "", re.M | re.S)
+    if not m:
+        return None
+    rows, exempt, problems, cur = {}, {}, [], None
+    for line in m.group(1).splitlines():
+        row = re.match(r"^\W*S(\d+)\.\s*(.*)$", line)
+        ex = re.match(r"^\W*EXEMPT:\s*(.*)$", line)
+        if row:
+            k, rest = int(row.group(1)), row.group(2)
+            if k in rows:
+                problems.append(f"S{k} appears twice")
+            kind = re.match(r"\[([\w-]+)\]\s*", rest)
+            maps = re.search(r"(?:→|->)\s*(.*)$", rest)
+            acs = [int(n) for n in re.findall(r"\d+", maps.group(1))] if maps and "AC" in maps.group(1) else []
+            cur = rows[k] = {"kind": kind.group(1).lower() if kind else "", "acs": acs, "shortcut": None,
+                             "title": rest[kind.end() if kind else 0:maps.start() if maps else None].strip()}
+            if cur["kind"] not in SCENARIO_KINDS:
+                problems.append(f"S{k} has no kind: `S{k}. [<{'|'.join(SCENARIO_KINDS)}>] …`")
+            if not acs:
+                problems.append(f"S{k} maps to no acceptance criterion: end it with `→ AC <n>`")
+        elif ex:
+            cur = None
+            got = re.match(r"AC\s*([\d,\sAC]+?)\s*(?:—|–|-|:)\s*(\S.*)$", ex.group(1))
+            if not got:
+                problems.append(f"`EXEMPT: {ex.group(1)}` needs the form `EXEMPT: AC <n> — <why>`")
+                continue
+            for n in re.findall(r"\d+", got.group(1)):
+                exempt[int(n)] = got.group(2).strip()
+        elif cur is not None and re.match(r"^\W*SHORTCUT:", line):
+            cur["shortcut"] = re.sub(r"^\W*SHORTCUT:\s*", "", line).strip()
+            if not cur["shortcut"]:
+                problems.append(f"S{k} has a SHORTCUT without the reason no real trigger exists")
+    return {"rows": rows, "exempt": exempt, "problems": problems}
+
+
+def acceptance_criteria(spec):
+    """The numbers of spec.md's `## Acceptance criteria`."""
+    return [int(n) for n in re.findall(r"^(\d+)\.\s", section(spec, "Acceptance criteria") or "", re.M)]
+
+
+def scenario_problems(spec):
+    """Why spec.md's scenario matrix can't go to the build ([] when it can)."""
+    sc = scenarios(spec)
+    if sc is None:
+        return ["`## Local check` has no `### Scenarios` matrix: one `S<k>. [<kind>] <what> → AC <n>` row "
+                "per scenario (happy path, every failure path caused for real, edge and ordering cases, "
+                "allowed and forbidden transitions, 401/403, downstream side effects, neighbours)"]
+    problems = list(sc["problems"])
+    acs = acceptance_criteria(spec)
+    covered = {n for r in sc["rows"].values() for n in r["acs"]}
+    for k, r in sorted(sc["rows"].items()):
+        bad = [n for n in r["acs"] if n not in acs]
+        if bad:
+            problems.append(f"S{k} maps to AC {', '.join(map(str, bad))}, which `## Acceptance criteria` lacks")
+    loose = [n for n in acs if n not in covered and n not in sc["exempt"]]
+    if loose:
+        problems.append(f"AC {', '.join(map(str, loose))} has no scenario and no `EXEMPT: AC <n> — <why>`")
+    if sc["rows"] and not any(r["kind"] == "happy" for r in sc["rows"].values()):
+        problems.append("no `[happy]` scenario: the happy path end to end, through the real entry point")
+    if not sc["rows"] and not acs:
+        problems.append("no acceptance criteria and no scenarios")
+    return problems
+
+
+PROOF_BLOCK = re.compile(r"^### (?:([\w.-]+) )?([SA])(\d+)\.(.*)$", re.M)
+
+
+def proof_problems(proof, members):
+    """Why a PASS report's `## Proof` doesn't prove the task's scenario matrix ([] when it does):
+    every scenario of every spec has a ✅ block (`### S<k>.`; in a task of several services
+    `### <service> S<k>.`), a block that used a shortcut (`SHORTCUT` in it) has the spec's reason,
+    no block is ❌. `### A<k>.` blocks are scenarios the verifier added. A spec written before the
+    matrix is proven by one `### <n>.` block per Local check step."""
+    problems = []
+    failed = re.findall(r"^### .*❌", proof, re.M)
+    if failed:
+        problems.append(f"{len(failed)} proof block(s) are ❌")
+    parts = re.split(r"^(?=### )", proof, flags=re.M)
+    blocks = {}
+    for part in parts:
+        m = PROOF_BLOCK.match(part)
+        if m:
+            blocks[(m.group(1) or "", m.group(2), int(m.group(3)))] = part
+    multi = len(members) > 1
+    legacy = 0
+    for svc, repo, j in members:
+        spec = Path(repo) / "factory/jobs" / j["id"] / "spec.md"
+        sc = scenarios(spec)
+        if sc is None:
+            legacy += local_check_steps(spec)
+            continue
+        for k, row in sorted(sc["rows"].items()):
+            name = f"{svc} S{k}" if multi else f"S{k}"
+            block = blocks.get((svc if multi else "", "S", k))
+            if block is None and not multi:
+                block = next((b for (_, t, n), b in blocks.items() if t == "S" and n == k), None)
+            if block is None:
+                problems.append(f"no `### {name}.` block ({row['title'] or row['kind']})")
+                continue
+            head = block.split("\n", 1)[0]
+            if "✅" not in head:
+                problems.append(f"`### {name}.` isn't ✅")
+            if re.search(r"\bSHORTCUT\b", block) and not row["shortcut"]:
+                problems.append(f"`### {name}.` used a shortcut the spec doesn't justify with `SHORTCUT: <why>`")
+    if legacy:
+        steps = len(re.findall(r"^### \d+\.", proof, re.M))
+        if steps < legacy:
+            problems.append(f"{steps} `### <n>.` block(s) for {legacy} Local check step(s)")
+    return problems
 
 
 def verify_skipped(job):
@@ -1167,6 +1285,9 @@ def advance(job, stage, how=None):
         require(others is not None, "spec.md has no `## Other services` section")
         missing = [s for s in others if s not in {svc for svc, _, _ in task_members(job)}]
         if stage == "build":
+            problems = scenario_problems(d / "spec.md")
+            require(not problems, "spec.md's scenario matrix isn't complete: " + "; ".join(problems)
+                    + ". Respawn sf-spec-writer with this refusal.")
             lines = [l for l in (section(d / "spec.md", "Other services") or "").splitlines()
                      if l.startswith("- ") and any(m in l.split(":", 1)[0] for m in missing)]
             require(not missing, f"the spec needs changes in {', '.join(missing)}: ask the user; all yes: "
@@ -1272,16 +1393,13 @@ def advance(job, stage, how=None):
         verdict = re.sub(r"^VERIFY:\s*", "", first_line(vf) or "")
         require(h.get("COMMIT") == git(job, "rev-parse", "HEAD").stdout.strip(),
                 "verify.md was written for another commit; verify again")
-        if stage == "approve" and verdict == "OFF":
-            require(verify_mode(job) == "off", "verify.md says VERIFY: OFF but config.json verify.mode "
-                                               f"is {verify_mode(job)} for this job")
-            if job["pr"]:
-                comment("pr", job["pr"], "### Factory: no local check\n\nconfig.json `verify.mode` is off: "
-                                         f"{CONFIG['verify']['off_reason'].strip()}. Gate and reviews passed.")
-        elif stage == "approve":
-            require(verdict == "PASS", f"verify.md says VERIFY: {verdict}, not PASS")
+        if stage == "approve":
+            require(verdict == "PASS", f"verify.md says VERIFY: {verdict}, not PASS: only a complete "
+                                       "scenario matrix that ran green goes on (a SKIP waits for `job reverify`)")
             proof = section(vf, "Proof")
-            require(proof, "verify.md has no `## Proof` (request and response of every Local check step)")
+            require(proof, "verify.md has no `## Proof` (a ✅ block per scenario of the matrix)")
+            problems = proof_problems(proof, task_members(job))
+            require(not problems, "verify.md doesn't prove the scenario matrix: " + "; ".join(problems))
             if job["pr"]:
                 comment("pr", job["pr"], f"### Factory: local check passed\n\nRound {job['round']}, commit "
                                          f"`{h.get('COMMIT', '')[:7]}`. Request → response of every step:\n\n{proof}")
@@ -2812,27 +2930,9 @@ def task_root(job):
     return Path(root["repo"]), root["job"]
 
 
-def verify_mode(job):
-    """Every job is checked in Docker (full), whatever its risk or language. `off` only when
-    config.json verify.mode is "off" with a verify.off_reason (a project's explicit opt-out),
-    and never for a task across services: its services must be seen working together."""
-    v = CONFIG.get("verify") or {}
-    off = v.get("mode") == "off" and str(v.get("off_reason") or "").strip()
-    return "off" if off and not task_root(job) else "full"
-
-
 def step_verify(out, job, owner, state):
     if deps_wait(out, job, "the local check runs"):
         return
-    if verify_mode(job) == "off":
-        head = git(job, "rev-parse", "HEAD").stdout.strip()
-        rd = round_dir(job)
-        rd.mkdir(parents=True, exist_ok=True)
-        why = f"config.json verify.mode is off: {CONFIG['verify']['off_reason'].strip()}"
-        (rd / "verify.md").write_text(f"VERIFY: OFF\nCOMMIT: {head}\n\n## Why\n{why}. No local check.\n")
-        out.add("TELL", f"#{job['issue']} {job['id']}: WARNING, no local check in Docker ({why})")
-        advance(job, "approve")
-        return AGAIN
     root = task_root(job)
     if root and (root[0] != REPO or root[1] != job["id"]):
         out.add("WAIT", f"#{job['issue']} {job['id']}: the task's local check runs from its root")

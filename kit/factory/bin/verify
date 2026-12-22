@@ -20,6 +20,10 @@ Usage:
   verify <job> logs [<service>]           the last 200 log lines of the task's apps
   verify <job> exec <service> <cmd> ...   run a command in a stack service the task uses (infra:
                                           a SELECT in Postgres, a Kafka consumer), to see side effects
+  verify <job> fault <service> stop|start|pause|unpause
+                                          cause or lift a real outage for a failure scenario: an app
+                                          of the run or a stack service (Mailpit, Redis, another
+                                          service); `down` lifts every fault still in place
   verify <job> down                       stop every app of the task, drop their databases
   verify <job> publish                    after the merge: commit + push new permissions to the stack
   verify gc                               clean up apps of finished, dead or stale jobs (any session)
@@ -661,8 +665,17 @@ def infra_maybe_down():
         print("verify: no job runs any more; stopped the infra the factory had started")
 
 
+def faulted(lease):
+    """The app is down on purpose: a failure scenario stopped or paused it (`verify fault`)."""
+    path = faults_path(lease.get("task") or "")
+    try:
+        return lease.get("service") in json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+
+
 def stale(lease):
-    if not alive(lease) or time.time() - lease["started"] > MAX_MINUTES * 60:
+    if (not alive(lease) and not faulted(lease)) or time.time() - lease["started"] > MAX_MINUTES * 60:
         return True
     jf = Path(lease.get("owner") or "/nonexistent")
     try:
@@ -898,10 +911,12 @@ def connect(network, names):
         subprocess.run(["docker", "network", "connect", *args, network, cid[0]], capture_output=True)
 
 
-def base_url(svc):
-    """The URL the host reaches svc at: the run's port when the task runs it, else the stack's."""
+def base_url(svc, tid=None):
+    """The URL the host reaches svc at: this task's run when it runs svc (up and listening), else
+    the stack's. Another task's run, or one whose apps are gone, is never used."""
     for _, l in leases():
-        if l.get("service") == svc and alive(l):
+        if (tid and l.get("task") == tid and l.get("service") == svc and not l.get("booting")
+                and alive(l) and port_busy(l["port"])):
             return f"http://localhost:{l['port']}"
     ports = published_ports(svc)
     if ports:
@@ -1102,11 +1117,18 @@ def task_apps(job_id):
     return [l for _, l in leases() if l.get("task") == tid and alive(l)]
 
 
-def credential(role, header=False):
+def credential(role, header=False, job_id=None):
     env = stack.read_env(stack_dir() / ".env")
     role = role or (auth.roles(VCFG) or ["admin"])[0]
+    tid = None
+    if job_id and (FACTORY / "jobs" / job_id / "job.json").exists():
+        try:
+            tid = task(job_id)[1]
+        except (OSError, ValueError, KeyError):
+            tid = None  # the task is gone (merged, cleaned up): the stack's services
+    url = lambda svc: base_url(svc, tid)  # noqa: E731
     try:
-        return auth.header(VCFG, role, env, base_url) if header else auth.token(VCFG, role, env, base_url)
+        return auth.header(VCFG, role, env, url) if header else auth.token(VCFG, role, env, url)
     except auth.AuthError as e:
         die(f"no credential for {role}: {e}")
 
@@ -1126,7 +1148,7 @@ def smoke(job_id):
     apps = task_apps(job_id)
     if not apps:
         die(f"nothing of the task runs; verify {job_id} up first")
-    name, _, value = credential(None, header=True).partition(": ")
+    name, _, value = credential(None, header=True, job_id=job_id).partition(": ")
     broken = 0
     for l in apps:
         base = f"http://localhost:{l['port']}"
@@ -1172,8 +1194,79 @@ def exec_in(job_id, svc, cmd):
     sys.exit(r.returncode)
 
 
+FAULTS = {"stop": "start", "pause": "unpause"}  # a fault and the action that lifts it
+
+
+def faults_path(tid):
+    return RUN / "faults" / (norm(tid.replace("/", "--")) + ".json")
+
+
+def fault_target(tid, svc):
+    """(docker compose command prefix, where) for svc: an app of this task's run (also a stopped
+    one), else a service of the stack (infrastructure or a running service)."""
+    for _, l in leases():
+        if l.get("task") == tid and l.get("service") == svc:
+            run_file = RUN / "projects" / l["project"] / "compose.yml"
+            return ["docker", "compose", "-p", l["project"], "-f", str(run_file)], "run"
+    if svc in (stack_config().get("services") or {}):
+        return None, "stack"
+    die(f"{svc} is neither an app of this task's run nor a service of the stack {stack_dir()}")
+
+
+def apply_fault(tid, svc, action):
+    dc, where = fault_target(tid, svc)
+    res = (subprocess.run([*dc, action, svc], capture_output=True, text=True) if dc
+           else compose(action, svc, check=False))
+    if res.returncode != 0:
+        die(f"{action} {svc} failed: {(res.stderr or res.stdout).strip()[-400:]}")
+    return where
+
+
+def fault(job_id, svc, action):
+    """Cause (stop, pause) or lift (start, unpause) a real outage of svc for a failure scenario.
+    Faults still in place are lifted by `down`, so a run never leaves the stack broken."""
+    if action not in {*FAULTS, *FAULTS.values()}:
+        die("fault takes stop, start, pause or unpause")
+    _, tid, _ = task(job_id)
+    if action in FAULTS and not task_apps(job_id):
+        die(f"nothing of the task runs; verify {job_id} up first")
+    with locked():
+        path = faults_path(tid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        held = json.loads(path.read_text()) if path.exists() else {}
+        where = apply_fault(tid, svc, action)
+        if action in FAULTS:
+            held[svc] = action
+        else:
+            held.pop(svc, None)
+        if held:
+            path.write_text(json.dumps(held))
+        else:
+            path.unlink(missing_ok=True)
+    print(f"FAULT: {svc} ({where}) {action}" + (f"; lift it with `verify {job_id} fault {svc} {FAULTS[action]}`"
+                                                if action in FAULTS else " (lifted)"))
+
+
+def lift_faults(tid):
+    path = faults_path(tid)
+    if not path.exists():
+        return
+    for svc, action in json.loads(path.read_text()).items():
+        try:
+            dc, _ = fault_target(tid, svc)
+        except SystemExit:
+            continue
+        lift = FAULTS[action]
+        res = (subprocess.run([*dc, lift, svc], capture_output=True, text=True) if dc
+               else compose(lift, svc, check=False))
+        print(f"verify: {svc}: {lift} " + ("(fault lifted)" if res.returncode == 0
+                                            else f"failed: {(res.stderr or res.stdout).strip()[-200:]}"))
+    path.unlink(missing_ok=True)
+
+
 def down_task(tid, quiet=False):
     with locked():
+        lift_faults(tid)
         for path, lease in leases():
             if lease.get("task") == tid:
                 release(path, lease)
@@ -1220,9 +1313,11 @@ def main(argv):
             rest = rest[2:]
         restart(argv[0], argv[2], extra)
     elif len(argv) in (2, 3) and argv[1] in ("token", "auth"):
-        print(credential(argv[2] if len(argv) == 3 else None, header=argv[1] == "auth"))
+        print(credential(argv[2] if len(argv) == 3 else None, header=argv[1] == "auth", job_id=argv[0]))
     elif len(argv) in (2, 3) and argv[1] == "logs":
         logs(argv[0], argv[2] if len(argv) == 3 else None)
+    elif len(argv) == 4 and argv[1] == "fault":
+        fault(argv[0], argv[2], argv[3])
     elif len(argv) >= 4 and argv[1] == "exec":
         exec_in(argv[0], argv[2], argv[3:])
     elif len(argv) == 2 and argv[1] == "publish":

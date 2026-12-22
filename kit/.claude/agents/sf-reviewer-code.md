@@ -97,6 +97,15 @@ re-run the build. Run a command yourself only to confirm a specific finding
   `testing-conventions`, covering the error paths; no existing test was
   weakened, `@Disabled`, or special-cased to pass; no JaCoCo exclusion or lowered
   threshold in `pom.xml`, no new `@SuppressWarnings` or checkstyle suppression.
+- **Scenario matrix** (spec.md `## Local check` → `### Scenarios`): check it against the diff
+  and the acceptance criteria. Every failure path the code handles (a catch, a retry, a
+  fallback, a validation, a business rule) has a `[failure]` scenario caused for real; every
+  forbidden state transition the code guards has a `[forbidden]` one; every new endpoint has
+  `[auth]` 401/403; every side effect the diff adds (row, event, email, webhook, call) is
+  checked where it lands. A path missing from the matrix, or a `SHORTCUT:` whose reason doesn't
+  hold (a real trigger exists: an HTTP call, a `verify fault`, an `--arg` that makes it fast),
+  is CHANGES: give the row to add, `S<k>. [<kind>] … → AC <n>` with its Trigger; the builder
+  appends it to spec.md and the local check must then prove it.
 - **Docs**: CLAUDE.md and `platform.md` updated where the change requires it.
 - **Commits**: short one-line messages and nothing stray committed. Trailers
   and attribution (`Co-Authored-By` and the like) are the builder's, not
