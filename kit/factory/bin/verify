@@ -9,6 +9,10 @@ Usage:
                                           is its own stack, the services they call; prints REPORT
                                           (the file to write), APP lines, HEALTH: UP. --arg sets an
                                           environment variable (Java: a dotted key is a property)
+  verify <job> restart <service> --arg KEY=value ...
+                                          recreate one running app of the task with more environment
+                                          (same image, no rebuild): a value the flow creates first,
+                                          such as an API key or secret of a client made over the API
   verify <job> auth [<role>]              the HTTP header that authenticates as a test role
   verify <job> token [<role>]             only the credential (a token or key) for a test role
   verify <job> smoke                      every running app's GET endpoints without parameters
@@ -1004,7 +1008,7 @@ def up(job_id, extra):
             lease_path(a["name"], a["key"]).write_text(json.dumps({
                 "project": project, "network": network, "service": a["name"], "port": a["port"],
                 "dbs": a["dbs"], "job": a["key"], "owner": m["jobjson"] if m else owner, "task": tid,
-                "kind": a["kind"], "started": time.time(), "booting": True, "pid": os.getpid(),
+                "kind": a["kind"], "java": a["java"], "started": time.time(), "booting": True, "pid": os.getpid(),
                 "repo": a.get("repo"), "checkout": a.get("checkout"), "log": str(a["log"])}))
         create_dbs([d for a in apps for d in a["dbs"]])
         subprocess.run(["docker", "network", "create", "--label", f"sf.task={tid}", network], capture_output=True)
@@ -1046,6 +1050,44 @@ def up(job_id, extra):
     mine = [a for a in apps if a["member"] and Path(a["member"]["repo"]).resolve() == REPO.resolve()]
     if mine:
         print(f"BASE_URL: http://localhost:{mine[0]['port']}")
+    print("HEALTH: UP")
+
+
+def restart(job_id, svc, extra):
+    """Recreate one running app of the task with more environment: same image, same port, same
+    databases; the other apps keep running. For a value that only exists once the flow ran (the
+    key and secret of a client created over the API)."""
+    _, tid, _ = task(job_id)
+    found = [(p, l) for p, l in leases() if l.get("task") == tid and l.get("service") == svc and alive(l)]
+    if not found:
+        die(f"{svc} is not a running app of this task; `verify {job_id} up` first (`verify ps` lists them)")
+    lp, lease = found[0]
+    run_file = RUN / "projects" / lease["project"] / "compose.yml"
+    project = json.loads(run_file.read_text())
+    block = project["services"][svc]
+    app = {"name": svc, "java": lease.get("java", False), "def": block, "env": dict(block.get("environment") or {})}
+    apply_args(app, extra)
+    block["environment"] = app["env"]
+    run_file.write_text(json.dumps(project, indent=2))
+    dc = ["docker", "compose", "-p", lease["project"], "-f", str(run_file)]
+    if lease.get("logpid"):
+        try:
+            os.killpg(lease["logpid"], signal.SIGTERM)
+        except OSError:
+            pass
+    res = subprocess.run([*dc, "up", "-d", "--no-deps", "--no-build", "--wait", "--wait-timeout", str(BOOT_SECONDS), svc],
+                         capture_output=True, text=True)
+    log = Path(lease["log"]) if lease.get("log") else None
+    follower = subprocess.Popen([*dc, "logs", "-f", "--no-color", "--no-log-prefix", svc],
+                                stdout=log.open("w") if log else subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    lease["logpid"] = follower.pid
+    lp.write_text(json.dumps(lease))
+    if res.returncode != 0:
+        tail = subprocess.run([*dc, "logs", "--no-color", "--no-log-prefix", "--tail", "40", svc],
+                              capture_output=True, text=True).stdout
+        die(f"{svc} didn't come up again ({(res.stderr or res.stdout).strip()[-300:]}); last lines:\n{tail}")
+    print(f"APP: {svc} {lease.get('kind', '?')} http://localhost:{lease['port']} restarted")
     print("HEALTH: UP")
 
 
@@ -1163,6 +1205,14 @@ def main(argv):
             extra.append(rest[1])
             rest = rest[2:]
         up(argv[0], extra)
+    elif len(argv) >= 5 and argv[1] == "restart":
+        rest, extra = argv[3:], []
+        while rest:
+            if rest[0] != "--arg" or len(rest) < 2:
+                die("restart takes only --arg KEY=value pairs")
+            extra.append(rest[1])
+            rest = rest[2:]
+        restart(argv[0], argv[2], extra)
     elif len(argv) in (2, 3) and argv[1] in ("token", "auth"):
         print(credential(argv[2] if len(argv) == 3 else None, header=argv[1] == "auth"))
     elif len(argv) in (2, 3) and argv[1] == "logs":

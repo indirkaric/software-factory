@@ -167,6 +167,20 @@ class OwnStackInDocker(unittest.TestCase):
                       cwd=self.repo, check=False).stdout.split()
         self.assertEqual([], running, "the infra the factory started stops with the last down")
 
+    def test_restart_gives_one_app_a_value_the_flow_created(self):
+        self.assertIn("HEALTH: UP", self.verify("001-x", "up", "--arg", "api:CLIENT_KEY=placeholder").stdout)
+        worker = [l for l in self.verify("ps").stdout.splitlines() if "worker" in l]
+        out = self.verify("001-x", "restart", "api", "--arg", "CLIENT_KEY=real-key").stdout
+        self.assertIn("HEALTH: UP", out)
+        cid = run("docker", "ps", "-q", "--filter", "label=com.docker.compose.service=api",
+                  "--filter", "label=sf.task").stdout.split()[0]
+        self.assertEqual("real-key", run("docker", "exec", cid, "printenv", "CLIENT_KEY").stdout.strip())
+        self.assertEqual(worker, [l for l in self.verify("ps").stdout.splitlines() if "worker" in l],
+                         "the other apps keep running untouched")
+        api = [l for l in out.splitlines() if l.startswith("APP: api")][0].split()[3]
+        self.assertEqual("api-v2", get(api + "/"))
+        self.verify("001-x", "down")
+
     def test_a_service_without_a_dockerfile_is_not_runnable(self):
         (self.wt / "api/Dockerfile").unlink()
         run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "no dockerfile", cwd=self.wt)
@@ -233,6 +247,10 @@ services:
 @unittest.skipUnless(os.environ.get("SF_DOCKER_TESTS") == "1" and shutil.which("docker"), "SF_DOCKER_TESTS=1")
 class DevRepoInDocker(OwnStackInDocker):
     """The service's block lives in a separate development repo; a service calling it runs too."""
+
+    @unittest.skip("restart doesn't depend on the layout; the own-stack classes cover it")
+    def test_restart_gives_one_app_a_value_the_flow_created(self):
+        pass
 
     def setUp(self):
         base = Path.home() / ".cache/software-factory/tests"
