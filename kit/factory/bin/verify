@@ -1,52 +1,54 @@
 #!/usr/bin/env python3
-"""Run a job's task locally against the development stack, for sf-verifier.
+"""Run a job's task in Docker, next to the real infrastructure, for sf-verifier.
 
 Usage:
-  verify <job> up [--arg [<service>:]key=value ...]
-                                          boot the whole task: every job's branch, wired to each
-                                          other, plus the services that call them (from their base
-                                          branch); prints APP lines, REPORT (the file to write)
-  verify <job> smoke                      every running app's GET endpoints without parameters,
-                                          as admin: anything 5xx is broken (regressions)
-  verify <job> token [admin|manager|user|basic]   an access token from the local Keycloak
+  verify <job> up [--arg [<service>:]KEY=value ...]
+                                          build and start the whole task in Docker: every job's
+                                          service from its branch (its own Dockerfile and compose
+                                          block), the services that call them and, in a repo that
+                                          is its own stack, the services they call; prints REPORT
+                                          (the file to write), APP lines, HEALTH: UP. --arg sets an
+                                          environment variable (Java: a dotted key is a property)
+  verify <job> auth [<role>]              the HTTP header that authenticates as a test role
+  verify <job> token [<role>]             only the credential (a token or key) for a test role
+  verify <job> smoke                      every running app's GET endpoints without parameters
+                                          (OpenAPI), as the first role: anything 5xx is broken
+  verify <job> logs [<service>]           the last 200 log lines of the task's apps
+  verify <job> exec <service> <cmd> ...   run a command in a stack service the task uses (infra:
+                                          a SELECT in Postgres, a Kafka consumer), to see side effects
   verify <job> down                       stop every app of the task, drop their databases
-  verify <job> publish                    after the merge: commit + push new permissions to the dev repo
+  verify <job> publish                    after the merge: commit + push new permissions to the stack
   verify gc                               clean up apps of finished, dead or stale jobs (any session)
   verify ps                               what the factory runs right now, on which ports
-  verify preflight [<job>]                can a local check run now (dev repo, docker, free infra
-                                          ports; with a job: every service its task's specs REQUIRE
-                                          runs an image with that commit, not older than its
-                                          origin/<base>, and accepts the caller)? PREFLIGHT: OK, or
-                                          PREFLIGHT: BLOCKED <first reason>, `- ` reasons and
-                                          `NEEDS:` lines (exit 3)
+  verify preflight [<job>]                can a local check run now (docker, the stack, the infra
+                                          config.json verify.infra lists, verify.auth; with a job:
+                                          every service its task's specs REQUIRE runs an image with
+                                          that commit, not older than its origin/<base>, and
+                                          accepts the caller)? PREFLIGHT: OK, or PREFLIGHT: BLOCKED
+                                          <first reason>, `- ` reasons and `NEEDS:` lines (exit 3)
 
-A task is a feature across services (factory/bin/job: task.json in the root job's folder);
-a job without one is a task of one. `up` refuses until every job of the task is in verify.
-Each app's `client.<name>.base-uri` that names another app of the run is pointed at that
-app's port; any other client at the service's published port and prefix from the development
-repo's platform.md (`UP: BLOCKED`, exit 3, when platform.md lacks it). A job whose spec has
-`REQUIRES: <service> <commit> [GET <path>]` lines (job.json `requires`) needs that service's
-container to run an image labeled org.opencontainers.image.revision with the commit and not
-older than the service's origin/<base>, and, with a GET, the service to answer it as this
-service's service-communication-id at all (401/403 is only a note). A stale or stopped container is
-rebuilt from a clean checkout of origin/<base> first (verify.auto_rebuild, default on); a
-trusted-caller problem needs a change in that service; else `up` stops with PREFLIGHT: BLOCKED (exit 3). The report is
-<root job>/round-<N>/verify-attempt-<k>.md; `gc` also reports service containers that run an
-image older than their base branch (STALE lines; it never touches them). Services next to this repo whose application.yaml calls a changed service
-(`client: <service>:`) also run, from origin/<their base branch>, so the check sees
-whether the change breaks a caller.
+The stack (factory/bin/stack.py, config.json verify.stack): the development repo next to this one,
+or this repo when it is its own development repo (its compose files define the infrastructure).
+A task is a feature across services (factory/bin/job: task.json in the root job's folder); a job
+without one is a task of one. `up` refuses until every job of the task is in verify.
 
-Parallel sessions: every running app holds a lease in ~/.cache/software-factory/run (pid,
-port, database), taken under one lock. Ports come from `verify.ports` (51000-51999) and
-are passed as `--server.port`, never written into code; a port in use or leased is skipped.
-All jobs share one infrastructure (Postgres, Keycloak, LocalStack of the development repo,
-ports from its .env; MongoDB too when a MongoDB service runs); each job gets its own database
-`sfv_<service>_<job>` (in Postgres, or in MongoDB for a service on spring-boot-starter-data-mongodb). The factory never
-kills a process it didn't start: a foreign process on an infra port is reported (exit 3).
-If the factory started the infra itself, the last `down` stops it again; infra the user
-started (dev-up) stays up. Exit 3 means the environment is missing (docker, the dev repo).
-Python services (pyproject.toml, no pom.xml) are not booted (`NOT BOOTED:` lines); a task of only
-Python services has no local check (`job` writes VERIFY: OFF).
+Each run is a compose project of its own (`sfv-<task>`) on a network of its own: the changed
+services built from their job branches, the services that call them from their base branch, and
+(own stack) the services they call; every app keeps its compose aliases, so its own configuration
+reaches the others. The stack's infrastructure and the running services the apps call are
+connected to that network under their aliases: real containers, never mocks. A changed app gets
+empty databases of its own (`sfv_<db>_<job>`, in the stack's Postgres or MongoDB). Each app is
+published on a port from `verify.ports` (51000-51999). Exit 3: the environment (docker, the stack,
+a port, a REQUIRES service). Exit 4 (`UP: NOT RUNNABLE`): a changed service has no Dockerfile or
+compose block; that is the job's to add, never a SKIP. A job whose spec has `REQUIRES: <service>
+<commit> [GET <path>]` lines needs that service's container to run an image labeled
+org.opencontainers.image.revision with the commit and not older than its origin/<base> (a stale
+or stopped one is rebuilt from a clean checkout first, verify.auto_rebuild).
+
+Parallel sessions: every running app holds a lease in ~/.cache/software-factory/run (project,
+port, databases), taken under one lock. The factory never stops a container it didn't start;
+infrastructure it started itself stops again with the last `down`. The report is
+<root job>/round-<N>/verify-attempt-<k>.md.
 """
 
 import fcntl
@@ -65,27 +67,28 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import auth  # noqa: E402
 import services  # noqa: E402
+import stack  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 FACTORY = REPO / "factory"
 CONFIG = json.loads((FACTORY / "config.json").read_text())
+BASE = CONFIG.get("base_branch", "main")
 VCFG = CONFIG.get("verify", {})
-CLIENT = VCFG.get("client_id", "factory-app")
-REALM = VCFG.get("realm", "factory")
-USERS = ("admin", "manager", "user", "basic")
 PG = VCFG.get("postgres", {"user": "postgres", "password": "postgres"})
-MONGO = VCFG.get("mongo", {"service": "mongodb", "user": "root", "password": "root"})
+MONGO = VCFG.get("mongo", {"user": "root", "password": "root"})
 PORTS = VCFG.get("ports", [51000, 51999])
 MAX_MINUTES = VCFG.get("max_minutes", 45)
+BOOT_SECONDS = VCFG.get("boot_seconds", 300)
 AUTO_REBUILD = VCFG.get("auto_rebuild", True)
-INFRA = VCFG.get("infra", ["db", "auth", "aws"])
+INFRA = VCFG.get("infra", [])
 RUN = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "software-factory" / "run"
-def norm(name):
-    return re.sub(r"[^a-z0-9]", "_", name.lower())
+norm = stack.norm
 
 
-SERVICE = norm(REPO.name)
+class NotRunnable(Exception):
+    """A changed service can't run in Docker: the job must add its Dockerfile or compose block."""
 
 
 def die(msg, code=1):
@@ -112,83 +115,52 @@ def job(job_id):
 def dev_dir():
     if VCFG.get("dev_dir"):
         return Path(os.path.expanduser(VCFG["dev_dir"]))
-    env = {}
-    cfg = Path.home() / ".config/software-factory/config.env"
-    if cfg.exists():
-        for line in cfg.read_text().splitlines():
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                env[k] = v
+    env = stack.read_env(Path.home() / ".config/software-factory/config.env")
     # Projects always live side by side: <projects>/<service> and <projects>/<development>.
     projects = Path(env["PROJECTS_DIR"]).expanduser() if env.get("PROJECTS_DIR") else REPO.parent
     return projects / env.get("DEV_REPO", "development")
 
 
+_SELF = None
+
+
+def self_stack():
+    global _SELF
+    if _SELF is None:
+        _SELF = stack.is_self(REPO, VCFG)
+    return _SELF
+
+
+def stack_dir():
+    """The folder whose compose files are the stack: this repo (own stack) or the development repo."""
+    return REPO if self_stack() else dev_dir()
+
+
 def dev_env(key, default):
-    path = dev_dir() / ".env"
-    if path.exists():
-        for line in path.read_text().splitlines():
-            if line.startswith(f"{key}="):
-                return line.split("=", 1)[1].strip()
-    return default
-
-
-def keycloak():
-    return f"http://localhost:{dev_env('AUTH_PORT', '8080')}/realms/{REALM}"
-
-
-COMPOSE_FILES = ("docker-compose.yml", "docker-compose.override.yml", "docker-compose.services.yml")
+    return stack.read_env(stack_dir() / ".env").get(key, default)
 
 
 def compose(*args, check=True):
-    """docker compose in the development repo with all its files: never a subset, which would
-    recreate db and auth without their host ports (the override) or miss the services."""
-    d = dev_dir()
-    files = [a for f in COMPOSE_FILES if (d / f).exists() for a in ("-f", f)]
-    res = subprocess.run(["docker", "compose", *files, *args], cwd=d, capture_output=True, text=True)
+    """docker compose in the stack with all its files: never a subset, which would recreate the
+    infra without its host ports (the override) or miss the services."""
+    res = stack.compose(stack_dir(), *args)
     if check and res.returncode != 0:
         die(f"docker compose {' '.join(args)} failed: {(res.stderr or res.stdout).strip()[-800:]}")
     return res
 
 
-def db_name(service, job_id):
-    return f"sfv_{norm(service)}_{norm(job_id)}"[:63]
+_CFG = {}
 
 
-def psql(sql, check=True):
-    return compose("exec", "-T", "db", "psql", "-U", PG["user"], "-v", "ON_ERROR_STOP=1", "-c", sql, check=check)
+def stack_config():
+    key = str(stack_dir())
+    if key not in _CFG:
+        _CFG[key] = stack.config(stack_dir())
+    return _CFG[key]
 
 
-def uses_mongo(wt):
-    """A MongoDB service: its pom has Spring Data MongoDB."""
-    pom = Path(wt) / "pom.xml"
-    return pom.exists() and "spring-boot-starter-data-mongodb" in pom.read_text()
-
-
-def mongosh(js, check=True):
-    return compose("exec", "-T", MONGO["service"], "mongosh", "--quiet", "-u", MONGO["user"], "-p",
-                   MONGO["password"], "--authenticationDatabase", "admin", "--eval", js, check=check)
-
-
-def mongo_running():
-    r = compose("ps", "--status", "running", "--services", check=False)
-    return MONGO["service"] in r.stdout.split()
-
-
-def mongo_up():
-    """Start the development repo's MongoDB if needed; remember when the factory started it."""
-    if mongo_running():
-        return
-    compose("up", "-d", "--wait", MONGO["service"])
-    (RUN / "mongo-started-by-factory").write_text(str(dev_dir()))
-
-
-def drop_db(lease):
-    if lease.get("mongo"):
-        if mongo_running():
-            mongosh(f'db.getSiblingDB("{lease["db"]}").dropDatabase()', check=False)
-    elif infra_running():
-        psql(f'DROP DATABASE IF EXISTS "{lease["db"]}" WITH (FORCE)', check=False)
+def running_services():
+    return set(compose("ps", "--status", "running", "--services", check=False).stdout.split())
 
 
 def port_busy(port):
@@ -208,7 +180,7 @@ REVISION = "org.opencontainers.image.revision"
 
 def platform():
     """{service: (port, path)} from the development repo's platform.md (Service | … | Port | Base URI)."""
-    path = dev_dir() / "platform.md"
+    path = stack_dir() / "platform.md"
     out = {}
     if not path.exists():
         return out
@@ -388,7 +360,7 @@ def probe_problem(member, svc, path):
     a trusted caller too, so the verifier's real flow as the test users decides."""
     row = platform().get(svc)
     if not row:
-        return f"{svc} has no row in {dev_dir() / 'platform.md'}, can't call it → add it (dev repo)"
+        return f"{svc} has no row in {stack_dir() / 'platform.md'}, can't call it → add it (dev repo)"
     port, prefix = row
     if prefix not in ("", "/") and not path.startswith(prefix.rstrip("/") + "/"):
         path = prefix.rstrip("/") + path
@@ -405,7 +377,7 @@ def probe_problem(member, svc, path):
 
 def stale_containers():
     """Service containers whose image isn't built from their repo's origin/<base> HEAD."""
-    d = dev_dir()
+    d = stack_dir()
     if not (d / "docker-compose.services.yml").exists():
         return []
     out = []
@@ -440,13 +412,22 @@ def leases():
     return out
 
 
-def alive(lease):
-    """True when the lease's pid is still the java we started (pids get reused)."""
+def pid_alive(pid):
     try:
-        cmd = Path(f"/proc/{lease['pid']}/cmdline").read_bytes().decode(errors="replace")
-    except OSError:
+        os.kill(pid, 0)
+        return True
+    except (OSError, TypeError):
         return False
-    return lease["jar"] in cmd
+
+
+def alive(lease):
+    """The app's container runs, or its `up` is still building and starting it."""
+    if lease.get("booting"):
+        return pid_alive(lease.get("pid"))
+    r = subprocess.run(["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={lease['project']}",
+                        "--filter", f"label=com.docker.compose.service={lease['service']}"],
+                       capture_output=True, text=True)
+    return bool(r.stdout.strip())
 
 
 def pick_port(also=()):
@@ -454,64 +435,110 @@ def pick_port(also=()):
     for port in range(PORTS[0], PORTS[1] + 1):
         if port not in taken and not port_busy(port):
             return port
-    die(f"no free port in {PORTS[0]}-{PORTS[1]}")
+    die(f"no free port in {PORTS[0]}-{PORTS[1]}", 3)
 
 
-def stop_app(lease):
-    if alive(lease):
-        try:
-            os.killpg(lease["pid"], signal.SIGTERM)
-        except OSError:
-            pass
-        for _ in range(30):
-            if not alive(lease):
-                break
-            time.sleep(0.5)
+def stop_project(project, network):
+    subprocess.run(["docker", "compose", "-p", project, "down", "--remove-orphans", "-t", "5"], capture_output=True)
+    r = subprocess.run(["docker", "network", "inspect", "-f", "{{range $k, $v := .Containers}}{{$k}} {{end}}", network],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        for cid in r.stdout.split():  # the stack's containers we connected: they keep running
+            subprocess.run(["docker", "network", "disconnect", "-f", network, cid], capture_output=True)
+        subprocess.run(["docker", "network", "rm", network], capture_output=True)
+
+
+def drop_dbs(dbs):
+    running = running_services()
+    for d in dbs:
+        if d["service"] not in running:
+            continue
+        if d["kind"] == "mongo":
+            js = f'db.getSiblingDB("{d["name"]}").dropDatabase()'
+            if d.get("user"):
+                js += (f'; try {{ db.getSiblingDB("{d["db"]}").revokeRolesFromUser("{d["user"]}", '
+                       f'[{{role: "readWrite", db: "{d["name"]}"}}]) }} catch (e) {{}}')
+            mongosh(d["service"], js, check=False)
         else:
-            try:
-                os.killpg(lease["pid"], signal.SIGKILL)
-            except OSError:
-                pass
+            psql(d["service"], f'DROP DATABASE IF EXISTS "{d["name"]}" WITH (FORCE)', check=False)
 
 
 def release(path, lease):
-    """Stop the app, drop its database, forget the lease. Caller holds the lock."""
-    stop_app(lease)
-    if lease.get("db"):
-        drop_db(lease)
-    if lease.get("checkout"):  # a caller booted from its base branch: drop the temporary worktree
+    """Stop the app (its whole run), drop its databases, forget the lease. Caller holds the lock."""
+    if lease.get("logpid") and pid_alive(lease["logpid"]):
+        try:
+            os.killpg(lease["logpid"], signal.SIGTERM)
+        except OSError:
+            pass
+    if lease.get("project"):
+        stop_project(lease["project"], lease["network"])
+    drop_dbs(lease.get("dbs") or [])
+    if lease.get("checkout"):  # a caller built from its base branch: drop the temporary worktree
         subprocess.run(["git", "-C", lease["repo"], "worktree", "remove", "--force", lease["checkout"]],
                        capture_output=True)
     path.unlink(missing_ok=True)
 
 
-def infra_running():
-    if not (dev_dir() / "docker-compose.yml").exists():
+def psql(svc, sql, check=True, *flags):
+    return compose("exec", "-T", svc, "psql", "-U", PG["user"], *flags, "-v", "ON_ERROR_STOP=1", "-c", sql, check=check)
+
+
+def mongosh(svc, js, check=True):
+    return compose("exec", "-T", svc, "mongosh", "--quiet", "-u", MONGO["user"], "-p", MONGO["password"],
+                   "--authenticationDatabase", "admin", "--eval", js, check=check)
+
+
+def create_dbs(dbs):
+    """Each changed app's own empty databases, owned by (Mongo: writable for) the app's user."""
+    for d in dbs:
+        if d["kind"] == "mongo":
+            js = f'db.getSiblingDB("{d["name"]}").dropDatabase()'
+            if d.get("user"):
+                js += (f'; db.getSiblingDB("{d["db"]}").grantRolesToUser("{d["user"]}", '
+                       f'[{{role: "readWrite", db: "{d["name"]}"}}])')
+            mongosh(d["service"], js)
+            continue
+        psql(d["service"], f'DROP DATABASE IF EXISTS "{d["name"]}" WITH (FORCE)')
+        role = d.get("user") and psql(d["service"], f"SELECT 1 FROM pg_roles WHERE rolname = '{d['user']}'",
+                                      False, "-tA").stdout.strip() == "1"
+        psql(d["service"], f'CREATE DATABASE "{d["name"]}"' + (f' OWNER "{d["user"]}"' if role else ""))
+
+
+# --- the stack's infrastructure ---------------------------------------------------------------
+
+def published_ports(svc):
+    out = []
+    for p in (stack_config().get("services") or {}).get(svc, {}).get("ports") or []:
+        if isinstance(p, dict) and str(p.get("published") or "").isdigit():
+            out.append(int(p["published"]))
+    return out
+
+
+def infra_running(names=None):
+    if not stack.compose_files(stack_dir()):
         return False
-    r = compose("ps", "--status", "running", "--services", check=False)
-    return set(INFRA) <= set(r.stdout.split())
+    return set(INFRA if names is None else names) <= running_services()
 
 
 def infra_problems():
-    """Why the shared infra can't start now: [] when it runs or can be started."""
-    if not (dev_dir() / "docker-compose.yml").exists():
-        return [f"no development repo at {dev_dir()} (docker-compose.yml missing)"]
+    """Why the stack can't run a check now: [] when its infra runs or can be started."""
+    if not stack.compose_files(stack_dir()):
+        return [f"no development stack: no compose files in {stack_dir()} (software-factory new development dev, "
+                "or the repo's own docker-compose.yml)"]
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
         return ["docker isn't running, or this user can't reach it"]
-    if uses_mongo(REPO) and MONGO["service"] not in compose("config", "--services", check=False).stdout.split():
-        return [f"this service uses MongoDB but the development repo {dev_dir()} has no `{MONGO['service']}` "
-                "service: add it from the factory's templates/dev (docker-compose.yml, docker-mounts/mongodb)"]
-    if infra_running():
-        return []
-    ports = {"DB_PORT": ("5432", "db"), "AUTH_PORT": ("8080", "auth"), "AWS_PORT": ("4566", "aws")}
-    running = set(compose("ps", "--status", "running", "--services", check=False).stdout.split())
-    problems = []
-    for key, (default, service) in ports.items():
-        port = int(dev_env(key, default))
-        if service in INFRA and service not in running and port_busy(port):
-            problems.append(f"port {port} ({service}) is used by another program (another stack, an ssh "
-                            f"tunnel?). Stop it, or set {key} to a free port in {dev_dir() / '.env'}; "
-                            "the factory never kills it")
+    problems = auth.problems(VCFG)
+    defined = set((stack_config().get("services") or {}))
+    problems += [f"config.json verify.infra lists {s}, but {stack_dir()} defines no such compose service"
+                 for s in INFRA if s not in defined]
+    running = running_services()
+    for s in INFRA:
+        if s in defined and s not in running:
+            for port in published_ports(s):
+                if port_busy(port):
+                    problems.append(f"port {port} ({s}) is used by another program (another stack, an ssh "
+                                    f"tunnel?). Stop it, or move {s} to a free port in {stack_dir() / '.env'}; "
+                                    "the factory never kills it")
     return problems
 
 
@@ -560,30 +587,41 @@ def preflight(job_id=None):
         print(f"WARN: {w}")
 
 
-def infra_up():
-    """Start the shared infra if needed; remember when the factory started it."""
+def started_by_factory():
+    marker = RUN / "infra-started-by-factory"
+    if not marker.exists():
+        return []
+    try:
+        names = json.loads(marker.read_text())
+        return names if isinstance(names, list) else []
+    except ValueError:  # an older marker held the development repo's path: the old default infra
+        return ["db", "auth", "aws"]
+
+
+def infra_up(names):
+    """Start the stack services the run needs and that aren't running; remember which."""
     problems = infra_problems()
     if problems:
         die("; ".join(problems), 3)
-    if infra_running():
+    todo = [n for n in dict.fromkeys(names) if n not in running_services()]
+    if not todo:
         return
-    compose("up", "-d", "--wait", *INFRA)
-    (RUN / "infra-started-by-factory").write_text(str(dev_dir()))
-    realm = dev_dir() / "scripts" / "realm.py"
-    if realm.exists():  # the realm json is the truth; Keycloak imported it only once
-        subprocess.run([sys.executable, str(realm), "apply"], capture_output=True)
+    r = compose("up", "-d", "--wait", *todo, check=False)
+    if r.returncode != 0:
+        die(f"the stack's {', '.join(todo)} didn't come up: {(r.stderr or r.stdout).strip()[-600:]}", 3)
+    RUN.mkdir(parents=True, exist_ok=True)
+    (RUN / "infra-started-by-factory").write_text(json.dumps(sorted(set(started_by_factory()) | set(todo))))
+    realm = stack_dir() / "scripts" / "realm.py"
+    if realm.exists() and auth.settings(VCFG)["provider"] == "keycloak":
+        subprocess.run([sys.executable, str(realm), "apply"], capture_output=True)  # the realm json is the truth
 
 
 def infra_maybe_down():
-    """The last lease is gone and the factory started the infra: stop it (data kept)."""
-    marker = RUN / "infra-started-by-factory"
-    mongo_marker = RUN / "mongo-started-by-factory"
-    if mongo_marker.exists() and not leases():
-        compose("stop", MONGO["service"], check=False)
-        mongo_marker.unlink(missing_ok=True)
-    if marker.exists() and not leases():
-        compose("stop", *INFRA, check=False)
-        marker.unlink(missing_ok=True)
+    """The last lease is gone and the factory started infra: stop it (data kept)."""
+    names = started_by_factory()
+    if names and not leases():
+        compose("stop", *names, check=False)
+        (RUN / "infra-started-by-factory").unlink(missing_ok=True)
         print("verify: no job runs any more; stopped the infra the factory had started")
 
 
@@ -604,7 +642,7 @@ def gc(quiet=False, infra=True):
             release(p, l)
         if gone or not quiet:
             print(f"verify: cleaned {len(gone)} stale app(s)")
-        if not quiet and infra_running():
+        if not quiet and not self_stack() and infra_running():
             for line in stale_containers():  # reported only: the user's containers, never touched
                 print(f"STALE: {line}")
         if infra:
@@ -614,7 +652,7 @@ def gc(quiet=False, infra=True):
 # --- commands -------------------------------------------------------------------------
 
 def sync_permissions(wt):
-    realm = dev_dir() / "scripts" / "realm.py"
+    realm = stack_dir() / "scripts" / "realm.py"
     if (wt / "permissions.txt").exists() and realm.exists():
         r = subprocess.run([sys.executable, str(realm), "sync", str(wt)], capture_output=True, text=True)
         if r.returncode != 0:
@@ -638,38 +676,12 @@ def task(job_id):
     return tdir, f"{tdir.parents[2].name}/{tdir.name}", members
 
 
-YAML = "src/main/resources/application.yaml"
-
-
-def clients(wt, text=None):
-    """`client: <name>: base-uri: "..."` entries of a service's application.yaml."""
-    if text is None:
-        text = (wt / YAML).read_text() if (wt / YAML).exists() else ""
-    m = re.search(r"^client:\s*\n((?:[ \t]+.*\n?|\s*\n)*)", text, re.M)
-    return dict(re.findall(r'^  ([a-z0-9-]+):\s*\n\s+base-uri:\s*"?([^"\s]+)"?', m.group(1), re.M)) if m else {}
-
 
 def base_ref(repo):
     """origin/<base> of a sibling repo, freshly fetched (its local checkout may be stale)."""
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
     git("fetch", "-q", "origin")
     return git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip() or "origin/main"
-
-
-def callers(names, skip):
-    """Known services (next to this repo, config.json services, cached GitHub clones) whose base
-    branch calls one of `names` and aren't in the task."""
-    out = []
-    for name in services.known(REPO, CONFIG):
-        repo = services.locate(name, REPO, CONFIG, fetch=False)
-        if name in skip or not repo or not (repo / "pom.xml").exists():
-            continue
-        ref = base_ref(repo)
-        text = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{YAML}"], capture_output=True, text=True).stdout
-        if set(clients(repo, text)) & set(names):
-            out.append((repo, ref))
-    return out
-
 
 def checkout_base(repo, base, tid):
     """A detached worktree of origin/<base> of a caller repo, under the run folder."""
@@ -682,227 +694,10 @@ def checkout_base(repo, base, tid):
     return dest if r.returncode == 0 else None
 
 
-def build_jar(wt):
-    b = subprocess.run([str(Path(__file__).resolve().parent / "mvn"), "-o", "-q", "-B", "package", "-DskipTests"], cwd=wt, capture_output=True, text=True)
-    if b.returncode != 0:
-        return None, (b.stdout + b.stderr)[-1500:]
-    jar = next((p for p in sorted((wt / "target").glob("*.jar")) if not p.name.endswith("original")), None)
-    return jar, None if jar else "no jar in target/"
-
-
-def up(job_id, extra):
-    tdir, tid, members = task(job_id)
-    not_ready = [f"{m['service']} ({m['stage']})" for m in members if m["stage"] != "verify"]
-    if not_ready:
-        die("the task is checked when every job is in verify; not yet: " + ", ".join(not_ready))
-    # The report path and the commits come first: sf-verifier writes the report even when booting fails.
-    # One attempt file per check in the root job's round; task-result copies it to round-<N>/verify.md.
-    rd = members[-1]["logdir"]
-    rd.mkdir(parents=True, exist_ok=True)
-    report = rd / f"verify-attempt-{len(list(rd.glob('verify-attempt-*.md'))) + 1}.md"
-    commits = {m["service"]: subprocess.run(["git", "-C", str(m["worktree"]), "rev-parse", "HEAD"],
-                                            capture_output=True, text=True).stdout.strip() for m in members}
-    (tdir / "verify-run.json").write_text(json.dumps({"report": str(report), "commits": commits}, indent=2))
-    print(f"REPORT: {report}", flush=True)
-    if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
-        die("docker isn't running", 3)
-    if not (dev_dir() / "docker-compose.yml").exists():
-        die(f"no development repo at {dev_dir()} (software-factory new development dev)", 3)
-    unmet = requires_problems(members)
-    if unmet:  # the environment, not the code: the verifier reports SKIP + FAULT: environment
-        print("PREFLIGHT: BLOCKED " + unmet[0][1])
-        for n, r in unmet:
-            print(f"- {r}\nNEEDS: {n}")
-        sys.exit(3)
-    registry = platform()
-    early = [f"client.{n} of {m['service']} has no entry in {dev_dir() / 'platform.md'}" for m in members
-             for n in clients(m["worktree"]) if n not in registry and n not in {x["service"] for x in members}]
-    if early:  # before any build: a client the host can't reach would only show up as a 503
-        print("UP: BLOCKED " + "; ".join(early))
-        print(f"NEEDS: {early[0].split(' of ')[0]} in platform.md")
-        sys.exit(3)
-    gc(quiet=True, infra=False)
-    down_task(tid, quiet=True)
-    owner = members[-1]["jobjson"]  # the root job: callers live as long as its check
-    apps = []
-    for m in members:
-        if services.language(Path(m["repo"])) == "python":
-            print(f"NOT BOOTED: {m['service']} is a Python service (its tests, the gate and CI check it); "
-                  "callers reach it at its published port from platform.md")
-            continue
-        jar, err = build_jar(m["worktree"])
-        if not jar:
-            die(f"{m['service']}: mvn package failed:\n{err}")
-        apps.append({"service": m["service"], "key": m["job"], "wt": m["worktree"], "jar": jar,
-                     "owner": m["jobjson"], "log": m["logdir"] / f"verify-{norm(m['service'])}.log",
-                     "kind": "changed", "repo": m["repo"]})
-    names = [m["service"] for m in members]
-    for repo, ref in callers(names, set(names) | {dev_dir().name}):
-        wt = checkout_base(repo, ref, tid)
-        jar, err = build_jar(wt) if wt else (None, "git worktree add failed")
-        if not jar:
-            print(f"CALLER: {repo.name} skipped, its base branch doesn't build: {(err or '').strip()[-200:]}")
-            if wt:
-                subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
-            continue
-        apps.append({"service": repo.name, "key": "base-" + norm(tid), "wt": wt, "jar": jar, "owner": owner,
-                     "log": tdir / f"verify-{norm(repo.name)}.log", "kind": "caller", "repo": str(repo),
-                     "checkout": str(wt)})
-    blocked = []
-    for a in apps:
-        for name in clients(a["wt"]):
-            if name not in {x["service"] for x in apps} and name not in registry:
-                blocked.append(f"client.{name} of {a['service']} has no entry in {dev_dir() / 'platform.md'}")
-    if blocked:
-        for a in apps:
-            if a.get("checkout"):
-                subprocess.run(["git", "-C", a["repo"], "worktree", "remove", "--force", a["checkout"]],
-                               capture_output=True)
-        print("UP: BLOCKED " + "; ".join(blocked))
-        print(f"NEEDS: {blocked[0].split(' of ')[0]} in platform.md")
-        sys.exit(3)
-    for a in apps:  # the same service as a docker container: harmless, but say which one the check calls
-        running, rev = container_revision(a["service"])
-        if running:
-            print(f"CONTAINER: {a['service']} also runs in docker ({rev[:7] or 'no revision label'}); "
-                  "the check calls the host app below, not the container")
-    with locked():
-        infra_up()
-        picked = []
-        for a in apps:
-            a["port"] = pick_port(picked)
-            picked.append(a["port"])
-            if a["kind"] == "changed":
-                sync_permissions(a["wt"])
-        ports = {a["service"]: a["port"] for a in apps}
-        for a in apps:
-            props = {"server.port": a["port"],
-                     "spring.security.oauth2.resourceserver.jwt.jwk-set-uri": f"{keycloak()}/protocol/openid-connect/certs"}
-            for name, uri in clients(a["wt"]).items():
-                if name in ports:  # call the other app of this run, not its docker alias
-                    props[f"client.{name}.base-uri"] = f"http://localhost:{ports[name]}{urllib.parse.urlparse(uri).path}"
-                else:  # a service of the stack: its published port (the docker alias isn't reachable from the host)
-                    port, path = registry[name]
-                    props[f"client.{name}.base-uri"] = f"http://localhost:{port}{path}"
-            a["mongo"] = uses_mongo(a["wt"])
-            a["db"] = db_name(a["service"], a["key"]) if a["mongo"] or (a["wt"] / "src/main/resources/liquibase").exists() else None
-            if a["mongo"]:  # its own empty MongoDB database; root can create it on the first write
-                mongo_up()
-                mongosh(f'db.getSiblingDB("{a["db"]}").dropDatabase()')
-                props["spring.data.mongodb.uri"] = (f"mongodb://{MONGO['user']}:{MONGO['password']}@localhost:"
-                                                    f"{dev_env('MONGO_PORT', '27017')}/{a['db']}?authSource=admin")
-            elif a["db"]:
-                psql(f'DROP DATABASE IF EXISTS "{a["db"]}" WITH (FORCE)')
-                psql(f'CREATE DATABASE "{a["db"]}"')
-                url = f"jdbc:postgresql://localhost:{dev_env('DB_PORT', '5432')}/{a['db']}"
-                for pool in ("readwrite", "readonly"):
-                    props.update({f"database.{pool}.url": url, f"database.{pool}.username": PG["user"],
-                                  f"database.{pool}.password": PG["password"]})
-            for e in extra:  # --arg wins over what up set (a repeated property would become a list)
-                svc, sep, kv = e.partition(":")
-                if not sep or "=" in svc:
-                    kv = e
-                elif svc != a["service"]:
-                    continue
-                key, _, value = kv.partition("=")
-                props[key] = value
-            args = [f"--{k}={v}" for k, v in props.items()]
-            a["log"].parent.mkdir(parents=True, exist_ok=True)
-            a["proc"] = subprocess.Popen(["java", "-jar", str(a["jar"]), *args], cwd=a["wt"],
-                                         stdout=a["log"].open("w"), stderr=subprocess.STDOUT, start_new_session=True)
-            lease_path(a["service"], a["key"]).write_text(json.dumps({
-                "pid": a["proc"].pid, "port": a["port"], "db": a["db"], "mongo": a["mongo"], "jar": str(a["jar"]), "job": a["key"],
-                "owner": a["owner"], "service": a["service"], "task": tid, "started": time.time(),
-                "repo": a["repo"], "checkout": a.get("checkout")}))
-    for a in apps:
-        health = f"http://localhost:{a['port']}/actuator/health"
-        for _ in range(90):
-            if a["proc"].poll() is not None:
-                down_task(tid, quiet=True)
-                die(f"{a['service']} exited with {a['proc'].returncode}; last lines of {a['log']}:\n"
-                    + "\n".join(a["log"].read_text().splitlines()[-40:]))
-            try:
-                with urllib.request.urlopen(health, timeout=2) as r:
-                    if json.loads(r.read()).get("status") == "UP":
-                        break
-            except OSError:
-                pass
-            time.sleep(2)
-        else:
-            down_task(tid, quiet=True)
-            die(f"{a['service']} didn't report UP within 180s (everything stopped again); see {a['log']}")
-    for a in apps:
-        print(f"APP: {a['service']} {a['kind']} http://localhost:{a['port']} db {a['db'] or 'none'} log {a['log']}")
-    print(f"BASE_URL: http://localhost:{ports[REPO.name]}" if REPO.name in ports else "")
-    print("HEALTH: UP")
-
-
-def smoke(job_id):
-    """GET every parameterless endpoint of every app of the task as admin; 5xx = broken."""
-    _, tid, _ = task(job_id)
-    apps = [l for _, l in leases() if l.get("task") == tid and alive(l)]
-    if not apps:
-        die(f"nothing of the task runs; verify {job_id} up first")
-    tok = token("admin", quiet=True)
-    broken = 0
-    for l in apps:
-        base = f"http://localhost:{l['port']}"
-        try:
-            with urllib.request.urlopen(f"{base}/v3/api-docs", timeout=10) as r:
-                doc = json.loads(r.read())
-        except (OSError, ValueError):
-            print(f"SMOKE: {l['service']} has no /v3/api-docs; health only")
-            continue
-        prefix = urllib.parse.urlparse((doc.get("servers") or [{}])[0].get("url", "")).path.rstrip("/")
-        for path, ops in sorted(doc.get("paths", {}).items()):
-            if "get" not in ops or "{" in path:
-                continue
-            req = urllib.request.Request(base + prefix + path, headers={"Authorization": f"Bearer {tok}"})
-            try:
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    code = r.status
-            except urllib.error.HTTPError as e:
-                code = e.code
-            except OSError:
-                code = 599
-            broken += code >= 500
-            print(f"SMOKE: {l['service']} GET {prefix + path} -> {code}{'  BROKEN' if code >= 500 else ''}")
-    print(f"SMOKE: {'FAIL' if broken else 'PASS'} ({broken} broken)")
-
-
-def token(user, quiet=False):
-    if user not in USERS:
-        die(f"user is one of {', '.join(USERS)}")
-    data = urllib.parse.urlencode({"grant_type": "password", "client_id": CLIENT,
-                                   "username": user, "password": user}).encode()
-    try:
-        with urllib.request.urlopen(f"{keycloak()}/protocol/openid-connect/token", data, timeout=10) as r:
-            tok = json.loads(r.read())["access_token"]
-            if quiet:
-                return tok
-            print(tok)
-    except OSError as e:
-        die(f"Keycloak refused a token for {user}: {e}")
-
-
-def down_task(tid, quiet=False):
-    with locked():
-        for path, lease in leases():
-            if lease.get("task") == tid:
-                release(path, lease)
-        infra_maybe_down()
-    if not quiet:
-        print("verify: stopped every app of the task")
-
-
-def down(job_id):
-    down_task(task(job_id)[1])
-
-
 def publish(job_id):
     """Sync the merged permissions.txt into the realm and commit + push it in the dev repo."""
     j, _ = job(job_id)
-    dev, rel = dev_dir(), "docker-mounts/keycloak/factory-realm.json"
+    dev, rel = stack_dir(), "docker-mounts/keycloak/factory-realm.json"
     if not (dev / rel).exists() or not (Path(j["worktree"]) / "permissions.txt").exists():
         print("verify: no realm or permissions.txt; nothing to publish")
         return
@@ -926,14 +721,405 @@ def publish(job_id):
         print(f"verify: realm permissions committed in {dev}")
 
 
+
+# --- planning a run ---------------------------------------------------------------------------
+
+def changed_files(wt):
+    """Files the job branch changed against origin/<base> (None: unknown, build everything)."""
+    git = lambda *a: subprocess.run(["git", "-C", str(wt), *a], capture_output=True, text=True)
+    mb = git("merge-base", "HEAD", f"origin/{BASE}")
+    if mb.returncode != 0:
+        return None
+    return sorted(set(git("diff", "--name-only", mb.stdout.strip()).stdout.split()))
+
+
+def head(wt):
+    return subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def app_entry(name, defn, root, src, kind, member=None):
+    """A run app: the compose block `defn` (read in `root`) built from the same place in `src`."""
+    ctx, dockerfile = stack.build_paths(defn, root)
+    if ctx is None:
+        raise NotRunnable(f"{name}'s compose block has no build: (it must be built from the branch)")
+    try:
+        ctx = Path(src) / ctx.relative_to(Path(root).resolve())
+    except ValueError:
+        ctx = Path(src)  # the development repo builds it from ${PROJECTS_DIR}/<name>: the repo itself
+    if not (ctx / dockerfile).is_file():
+        raise NotRunnable(f"{name} has no {dockerfile} in {ctx}")
+    if stack.container_port(defn) is None:
+        raise NotRunnable(f"{name}'s compose block publishes no port (ports: or expose:)")
+    return {"name": name, "def": defn, "context": ctx, "dockerfile": dockerfile, "kind": kind,
+            "member": member, "aliases": stack.aliases(name, defn), "container_port": stack.container_port(defn),
+            "java": (ctx / "pom.xml").is_file() or (Path(src) / "pom.xml").is_file()}
+
+
+def member_block(m, cfg):
+    """(name, block, root) of a job's service outside an own stack: the development repo's block
+    built from the service's repo, else the block in the service repo's own compose file."""
+    repo, svc = Path(m["repo"]).resolve(), m["service"]
+    services_ = cfg.get("services") or {}
+    for name, defn in sorted(services_.items(), key=lambda kv: kv[0] != svc):
+        ctx, _ = stack.build_paths(defn, stack_dir())
+        if ctx is not None and (name == svc or ctx == repo or repo in ctx.parents):
+            return name, defn, repo if (ctx == repo or repo in ctx.parents) else ctx
+    own = stack.config(m["worktree"], env_dir=repo)
+    for name, defn in sorted((own.get("services") or {}).items(), key=lambda kv: kv[0] != svc):
+        if stack.owned_dir(defn, m["worktree"]) is not None:
+            return name, defn, Path(m["worktree"]).resolve()
+    raise NotRunnable(f"{svc} has no compose block: neither {stack_dir()} nor {svc}'s own docker-compose.yml "
+                      "builds it; the job must add a Dockerfile and a compose block")
+
+
+def plan_run(tid, members):
+    """(apps, stack services to connect). Raises NotRunnable for a changed service."""
+    cfg = stack_config()
+    infra = set(stack.infra_names(cfg))
+    apps, texts, al = {}, {}, {}
+    if self_stack():
+        mine = [m for m in members if Path(m["repo"]).resolve() == REPO.resolve()]
+        if mine:
+            m = mine[-1]
+            wt = Path(m["worktree"]).resolve()
+            wcfg = stack.config(wt, env_dir=REPO)
+            pool = {n: d for n, d in (wcfg.get("services") or {}).items()
+                    if stack.is_app(d) and stack.owned_dir(d, wt) is not None}
+            if not pool:
+                raise NotRunnable(f"{REPO.name}'s compose files build no service from the repo; "
+                                  "the job must add a Dockerfile and a compose block")
+            for n, d in pool.items():
+                texts[n] = stack.app_text(d, stack.build_paths(d, wt)[0])
+                al[n] = stack.aliases(n, d)
+            changed = stack.changed_apps(wcfg, wt, changed_files(wt))
+            callers = stack.callers_of(changed, texts, al)
+            callees = stack.callees_of(changed + callers, texts, al)
+            for n in changed + callers + callees:
+                kind = "changed" if n in changed else "caller" if n in callers else "callee"
+                apps[n] = app_entry(n, pool[n], wt, wt, kind, m if n in changed else None)
+        members = [m for m in members if Path(m["repo"]).resolve() != REPO.resolve()]
+    for m in members:
+        name, defn, root = member_block(m, cfg)
+        apps[name] = app_entry(name, defn, root, Path(m["worktree"]).resolve(), "changed", m)
+    stack_apps = {n: d for n, d in (cfg.get("services") or {}).items() if stack.is_app(d) and n not in apps}
+    if not self_stack():
+        al.update({n: a["aliases"] for n, a in apps.items()})
+        for n, d in stack_apps.items():
+            ctx, _ = stack.build_paths(d, stack_dir())
+            texts[n] = stack.app_text(d, ctx if ctx and ctx.is_dir() else None)
+            al[n] = stack.aliases(n, d)
+        for n in stack.callers_of([a for a in apps if apps[a]["kind"] == "changed"], texts, al):
+            if n in apps:
+                continue
+            repo = service_repo(n)
+            if not (repo / ".git").exists():
+                print(f"CALLER: {n} skipped, no clone of it (config.json services, a folder next to this repo)")
+                continue
+            wt = checkout_base(repo, base_ref(repo), tid)
+            if not wt:
+                print(f"CALLER: {n} skipped, its base branch couldn't be checked out")
+                continue
+            try:
+                ctx, _ = stack.build_paths(stack_apps[n], stack_dir())
+                apps[n] = app_entry(n, stack_apps[n], repo if ctx and (ctx == repo.resolve() or repo.resolve() in ctx.parents)
+                                    else ctx, wt, "caller")
+                apps[n]["checkout"], apps[n]["repo"] = str(wt), str(repo)
+            except NotRunnable as e:
+                print(f"CALLER: {n} skipped: {e}")
+                subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+    # What the run reaches in the stack: the listed infra, what the blocks depend on, what they call.
+    need = set(INFRA)
+    for a in apps.values():
+        need |= {d for d in (a["def"].get("depends_on") or {}) if d not in apps}
+        txt = stack.app_text(a["def"], a["context"])
+        need |= stack.mentions(txt, {n: stack.aliases(n, d) for n, d in (cfg.get("services") or {}).items()
+                                     if n not in apps})
+    return list(apps.values()), sorted(n for n in need if n in (cfg.get("services") or {})), infra
+
+
+def db_hosts(cfg, needed):
+    """{alias: service} of the stack's database services the run reaches."""
+    out = {}
+    for n in needed:
+        d = (cfg.get("services") or {}).get(n) or {}
+        image = str(d.get("image") or "")
+        if re.search(r"(^|/)(postgres|postgis|mongo)", image):
+            for a in stack.aliases(n, d):
+                out[a] = n
+    return out
+
+
+def connect(network, names):
+    """Connect the stack's running containers of names to the run's network under their aliases."""
+    for n in names:
+        cid = compose("ps", "-q", "--status", "running", n, check=False).stdout.split()
+        if not cid:
+            continue
+        als = {n}
+        for _, a in stack.network_aliases(cid[0]).items():
+            als |= set(a)
+        args = [x for a in sorted(als) for x in ("--alias", a)]
+        subprocess.run(["docker", "network", "connect", *args, network, cid[0]], capture_output=True)
+
+
+def base_url(svc):
+    """The URL the host reaches svc at: the run's port when the task runs it, else the stack's."""
+    for _, l in leases():
+        if l.get("service") == svc and alive(l):
+            return f"http://localhost:{l['port']}"
+    ports = published_ports(svc)
+    if ports:
+        return f"http://localhost:{ports[0]}"
+    row = platform().get(svc)
+    if row:
+        return f"http://localhost:{row[0]}"
+    raise auth.AuthError(f"{svc} is neither part of the run nor published by the stack")
+
+
+def apply_args(app, extra):
+    """--arg [<service>:]KEY=value: an environment variable; a dotted key of a Java app is a property."""
+    for e in extra:
+        svc, sep, kv = e.partition(":")
+        if not sep or "=" in svc:
+            kv = e
+        elif svc != app["name"]:
+            continue
+        key, _, value = kv.partition("=")
+        if app["java"] and "." in key:
+            env = app["env"]
+            old = env.get("SPRING_APPLICATION_JSON") or (app["def"].get("environment") or {}).get("SPRING_APPLICATION_JSON")
+            env["SPRING_APPLICATION_JSON"] = json.dumps({**(json.loads(old) if old else {}), key: value})
+        else:
+            app["env"][key] = value
+
+
+def fail_boot(tid, project, apps, why):
+    """Save every app's log, name the ones that didn't come up, stop the run, exit 1 (a FAIL)."""
+    bad = []
+    for a in apps:
+        logs = subprocess.run(["docker", "compose", "-p", project, "logs", "--no-color", "--no-log-prefix", a["name"]],
+                              capture_output=True, text=True).stdout
+        a["log"].parent.mkdir(parents=True, exist_ok=True)
+        a["log"].write_text(logs)
+        st = subprocess.run(["docker", "compose", "-p", project, "ps", "-a", "--format", "{{.State}} {{.Health}}", a["name"]],
+                            capture_output=True, text=True).stdout.strip()
+        if not st.startswith("running") or "unhealthy" in st or "starting" in st:
+            bad.append((a, st or "not created", logs))
+    down_task(tid, quiet=True)
+    lines = [f"the run didn't come up ({why.strip()[-300:]})"]
+    for a, st, logs in bad or [(a, "?", a["log"].read_text()) for a in apps]:
+        lines.append(f"{a['name']} ({a['kind']}): {st}; last lines of {a['log']}:\n"
+                     + "\n".join(logs.splitlines()[-40:]))
+    die("\n".join(lines))
+
+
+def up(job_id, extra):
+    tdir, tid, members = task(job_id)
+    not_ready = [f"{m['service']} ({m['stage']})" for m in members if m["stage"] != "verify"]
+    if not_ready:
+        die("the task is checked when every job is in verify; not yet: " + ", ".join(not_ready))
+    # The report path and the commits come first: sf-verifier writes the report even when booting fails.
+    # One attempt file per check in the root job's round; task-result copies it to round-<N>/verify.md.
+    rd = members[-1]["logdir"]
+    rd.mkdir(parents=True, exist_ok=True)
+    report = rd / f"verify-attempt-{len(list(rd.glob('verify-attempt-*.md'))) + 1}.md"
+    commits = {m["service"]: head(m["worktree"]) for m in members}
+    (tdir / "verify-run.json").write_text(json.dumps({"report": str(report), "commits": commits}, indent=2))
+    print(f"REPORT: {report}", flush=True)
+    problems = infra_problems()
+    if problems:
+        print("PREFLIGHT: BLOCKED " + problems[0])
+        for p in problems:
+            print(f"- {p}")
+        sys.exit(3)
+    unmet = requires_problems(members)
+    if unmet:  # the environment, not the code: the verifier reports SKIP + FAULT: environment
+        print("PREFLIGHT: BLOCKED " + unmet[0][1])
+        for n, r in unmet:
+            print(f"- {r}\nNEEDS: {n}")
+        sys.exit(3)
+    gc(quiet=True, infra=False)
+    down_task(tid, quiet=True)
+    try:
+        apps, needed, infra = plan_run(tid, members)
+    except NotRunnable as e:
+        print(f"UP: NOT RUNNABLE {e}")
+        print("FAULT: " + ", ".join(m["service"] for m in members))
+        sys.exit(4)
+    cfg = stack_config()
+    for n in needed:  # a service the run calls that the stack doesn't run: start it from its base
+        if n not in infra and n not in running_services():
+            why = rebuild(n)
+            if why:
+                print(f"PREFLIGHT: BLOCKED {why}\nNEEDS: {n} running in the stack")
+                sys.exit(3)
+    project = network = f"sfv-{norm(tid)}"[:60]
+    owner = members[-1]["jobjson"]  # the root job: callers live as long as its check
+    run_dir = RUN / "projects" / project
+    run_dir.mkdir(parents=True, exist_ok=True)
+    hosts = db_hosts(cfg, needed)
+    with locked():
+        infra_up([n for n in needed if n in infra])
+        picked = []
+        for a in apps:
+            a["port"] = pick_port(picked)
+            picked.append(a["port"])
+            a["task"], a["sha"] = tid, head(a["context"])
+            a["image"] = f"sfv/{norm(a['name'])}:{norm(tid)}"[:128]
+            m = a["member"]
+            a["key"] = m["job"] if m else "base-" + norm(tid)
+            a["log"] = (m["logdir"] if m else tdir) / f"verify-{norm(a['name'])}.log"
+            a["env"], a["dbs"] = ({}, [])
+            if a["kind"] == "changed":
+                a["env"], a["dbs"] = stack.isolate(a["def"], a["context"], a["key"], hosts, a["java"])
+                if auth.settings(VCFG)["provider"] == "keycloak":
+                    sync_permissions(Path(m["worktree"]))
+            apply_args(a, extra)
+            lease_path(a["name"], a["key"]).write_text(json.dumps({
+                "project": project, "network": network, "service": a["name"], "port": a["port"],
+                "dbs": a["dbs"], "job": a["key"], "owner": m["jobjson"] if m else owner, "task": tid,
+                "kind": a["kind"], "started": time.time(), "booting": True, "pid": os.getpid(),
+                "repo": a.get("repo"), "checkout": a.get("checkout"), "log": str(a["log"])}))
+        create_dbs([d for a in apps for d in a["dbs"]])
+        subprocess.run(["docker", "network", "create", "--label", f"sf.task={tid}", network], capture_output=True)
+        connect(network, needed)
+    run_file = run_dir / "compose.yml"
+    run_file.write_text(json.dumps(stack.run_project(apps, network), indent=2))  # JSON is YAML
+    dc = ["docker", "compose", "-p", project, "-f", str(run_file)]
+    built = subprocess.run([*dc, "build"], capture_output=True, text=True)
+    if built.returncode != 0:
+        down_task(tid, quiet=True)
+        die(f"docker build failed (the job's code or Dockerfile):\n{(built.stderr or built.stdout).strip()[-2500:]}")
+    res = subprocess.run([*dc, "up", "-d", "--wait", "--wait-timeout", str(BOOT_SECONDS)], capture_output=True, text=True)
+    if res.returncode != 0:
+        fail_boot(tid, project, apps, res.stderr or res.stdout)
+    for a in apps:  # no healthcheck: wait until the port answers
+        if not (a["def"].get("healthcheck") or {}).get("test"):
+            for _ in range(60):
+                with socket.socket() as s:
+                    if s.connect_ex(("127.0.0.1", a["port"])) == 0:
+                        break
+                time.sleep(2)
+            else:
+                fail_boot(tid, project, apps, f"{a['name']} doesn't answer on port {a['port']}")
+    with locked():
+        for a in apps:
+            a["log"].parent.mkdir(parents=True, exist_ok=True)
+            follower = subprocess.Popen([*dc, "logs", "-f", "--no-color", "--no-log-prefix", a["name"]],
+                                        stdout=a["log"].open("w"), stderr=subprocess.STDOUT, start_new_session=True)
+            lp = lease_path(a["name"], a["key"])
+            lease = json.loads(lp.read_text())
+            lease.update({"booting": False, "logpid": follower.pid})
+            lp.write_text(json.dumps(lease))
+    for a in apps:
+        print(f"APP: {a['name']} {a['kind']} http://localhost:{a['port']} "
+              f"db {','.join(d['name'] for d in a['dbs']) or 'none'} log {a['log']}")
+    connected = [n for n in needed if n in running_services()]
+    if connected:
+        print("STACK: " + " ".join(connected))
+    mine = [a for a in apps if a["member"] and Path(a["member"]["repo"]).resolve() == REPO.resolve()]
+    if mine:
+        print(f"BASE_URL: http://localhost:{mine[0]['port']}")
+    print("HEALTH: UP")
+
+
+def task_apps(job_id):
+    _, tid, _ = task(job_id)
+    return [l for _, l in leases() if l.get("task") == tid and alive(l)]
+
+
+def credential(role, header=False):
+    env = stack.read_env(stack_dir() / ".env")
+    role = role or (auth.roles(VCFG) or ["admin"])[0]
+    try:
+        return auth.header(VCFG, role, env, base_url) if header else auth.token(VCFG, role, env, base_url)
+    except auth.AuthError as e:
+        die(f"no credential for {role}: {e}")
+
+
+def api_doc(base, service):
+    for path in ("/v3/api-docs", "/openapi.json", f"/{service}/openapi.json", f"/{service}/v3/api-docs"):
+        try:
+            with urllib.request.urlopen(base + path, timeout=10) as r:
+                return path, json.loads(r.read())
+        except (OSError, ValueError):
+            continue
+    return None, None
+
+
+def smoke(job_id):
+    """GET every parameterless endpoint of every app of the task as the first role; 5xx = broken."""
+    apps = task_apps(job_id)
+    if not apps:
+        die(f"nothing of the task runs; verify {job_id} up first")
+    name, _, value = credential(None, header=True).partition(": ")
+    broken = 0
+    for l in apps:
+        base = f"http://localhost:{l['port']}"
+        path, doc = api_doc(base, l["service"])
+        if not doc:
+            print(f"SMOKE: {l['service']} has no OpenAPI document; health only")
+            continue
+        prefix = urllib.parse.urlparse((doc.get("servers") or [{}])[0].get("url", "")).path.rstrip("/")
+        for p, ops in sorted(doc.get("paths", {}).items()):
+            if "get" not in ops or "{" in p:
+                continue
+            req = urllib.request.Request(base + prefix + p, headers={name: value})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    code = r.status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            except OSError:
+                code = 599
+            broken += code >= 500
+            print(f"SMOKE: {l['service']} GET {prefix + p} -> {code}{'  BROKEN' if code >= 500 else ''}")
+    print(f"SMOKE: {'FAIL' if broken else 'PASS'} ({broken} broken)")
+
+
+def logs(job_id, service=None):
+    for l in task_apps(job_id):
+        if service and l["service"] != service:
+            continue
+        r = subprocess.run(["docker", "compose", "-p", l["project"], "logs", "--no-color", "--tail", "200", l["service"]],
+                           capture_output=True, text=True)
+        print(f"== {l['service']}\n{r.stdout}{r.stderr}")
+
+
+def exec_in(job_id, svc, cmd):
+    """A command in one of the stack's infrastructure services (never an app of the run)."""
+    if svc not in stack.infra_names(stack_config()):
+        die(f"{svc} isn't an infrastructure service of {stack_dir()}: "
+            f"{', '.join(stack.infra_names(stack_config()))}")
+    if not task_apps(job_id):
+        die(f"nothing of the task runs; verify {job_id} up first")
+    r = compose("exec", "-T", svc, *cmd, check=False)
+    print(r.stdout + r.stderr, end="")
+    sys.exit(r.returncode)
+
+
+def down_task(tid, quiet=False):
+    with locked():
+        for path, lease in leases():
+            if lease.get("task") == tid:
+                release(path, lease)
+        infra_maybe_down()
+    if not quiet:
+        print("verify: stopped every app of the task")
+
+
+def down(job_id):
+    down_task(task(job_id)[1])
+
+
 def ps():
     rows = leases()
     for _, l in rows:
-        state = "running" if alive(l) else "dead"
-        print(f"{l['service']:20} {l['job']:12} port {l['port']}  db {l['db'] or '-'}  {state}  "
-              f"{int((time.time() - l['started']) / 60)} min")
-    print(f"verify: {len(rows)} app(s); infra {'up' if infra_running() else 'down'}"
-          f"{' (started by the factory)' if (RUN / 'infra-started-by-factory').exists() else ''}")
+        state = "booting" if l.get("booting") else "running" if alive(l) else "dead"
+        print(f"{l['service']:20} {l['job']:12} port {l['port']}  db {','.join(d['name'] for d in l.get('dbs') or []) or '-'}"
+              f"  {state}  {int((time.time() - l['started']) / 60)} min  ({l.get('project', '')})")
+    print(f"verify: {len(rows)} app(s); stack {stack_dir()}; infra {'up' if infra_running() else 'down'}"
+          f"{' (started by the factory)' if started_by_factory() else ''}")
 
 
 def main(argv):
@@ -947,12 +1133,16 @@ def main(argv):
         rest, extra = argv[2:], []
         while rest:
             if rest[0] != "--arg" or len(rest) < 2:
-                die("up takes only --arg key=value pairs")
+                die("up takes only --arg [<service>:]KEY=value pairs")
             extra.append(rest[1])
             rest = rest[2:]
         up(argv[0], extra)
-    elif len(argv) in (2, 3) and argv[1] == "token":
-        token(argv[2] if len(argv) == 3 else "admin")
+    elif len(argv) in (2, 3) and argv[1] in ("token", "auth"):
+        print(credential(argv[2] if len(argv) == 3 else None, header=argv[1] == "auth"))
+    elif len(argv) in (2, 3) and argv[1] == "logs":
+        logs(argv[0], argv[2] if len(argv) == 3 else None)
+    elif len(argv) >= 4 and argv[1] == "exec":
+        exec_in(argv[0], argv[2], argv[3:])
     elif len(argv) == 2 and argv[1] == "publish":
         publish(argv[0])
     elif len(argv) == 2 and argv[1] == "down":

@@ -120,35 +120,45 @@ class BuildToVerify(NextCase):
 
 
 class VerifyAndTasks(NextCase):
-    def test_verify_off_for_low_risk_goes_to_the_approver(self):
+    def test_risk_never_turns_the_local_check_off(self):
         job = self.new_job(stage="verify", round_=1, pr=7)
         job["intake"] = {"risk": "low", "surfaces": []}
-        self.job.save(job)
-        self.write(job, "intake.md", "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\nok\n")
         cfg = {**self.job.CONFIG, "verify": {"mode": "full", "mode_by_risk": {"low": "off"}}}
+        with mock.patch.object(self.job, "CONFIG", cfg):
+            self.assertEqual(self.job.verify_mode(job), "full")
+
+    def test_off_without_a_reason_is_still_full(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        cfg = {**self.job.CONFIG, "verify": {"mode": "off"}}
+        with mock.patch.object(self.job, "CONFIG", cfg):
+            self.assertEqual(self.job.verify_mode(job), "full")
+
+    def test_off_with_a_reason_goes_to_the_approver_and_warns(self):
+        job = self.new_job(stage="verify", round_=1, pr=7)
+        job["intake"] = {"risk": "high", "surfaces": []}
+        self.job.save(job)
+        self.write(job, "intake.md", "DECISION: ACCEPT\nRISK: high\nSURFACES: none\n\nok\n")
+        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "a CLI tool, nothing to serve"}}
         with mock.patch.object(self.job, "CONFIG", cfg):
             out = self.next()
         self.assertEqual(self.saved(job)["stage"], "approve")
         self.assertEqual(self.lines(out, "SPAWN"), ["sf-approver"])
-        self.assertEqual(self.job.first_line(self.job.round_dir(job) / "verify.md"), "VERIFY: OFF")
+        self.assertIn("WARNING, no local check", " ".join(self.lines(out, "TELL")))
+        verify = (self.job.round_dir(job) / "verify.md").read_text()
+        self.assertTrue(verify.startswith("VERIFY: OFF"))
+        self.assertIn("a CLI tool, nothing to serve", verify)
 
     def test_verify_off_never_applies_to_a_task_across_services(self):
         job = self.new_job(stage="verify", round_=1, pr=7)
-        job["intake"] = {"risk": "low"}
-        with mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])):
+        cfg = {**self.job.CONFIG, "verify": {"mode": "off", "off_reason": "x"}}
+        with mock.patch.object(self.job, "CONFIG", cfg), \
+                mock.patch.object(self.job, "task_root", return_value=(self.repo, job["id"])):
             self.assertEqual(self.job.verify_mode(job), "full")
 
-    def test_a_python_service_has_no_local_check(self):
+    def test_a_python_service_is_checked_too(self):
         job = self.new_job(stage="verify", round_=1, pr=7)
-        job["intake"] = {"risk": "high", "surfaces": []}
-        self.job.save(job)
         with mock.patch.object(self.job.services, "language", return_value="python"):
-            out = self.next()
-        self.assertEqual(self.saved(job)["stage"], "approve")
-        self.assertEqual(self.lines(out, "SPAWN"), ["sf-approver"])
-        verify = (self.job.round_dir(job) / "verify.md").read_text()
-        self.assertTrue(verify.startswith("VERIFY: OFF"))
-        self.assertIn("Python services only", verify)
+            self.assertEqual(self.job.verify_mode(job), "full")
 
     def test_a_task_with_a_java_service_is_checked_in_full(self):
         job = self.new_job(stage="verify", round_=1, pr=7)

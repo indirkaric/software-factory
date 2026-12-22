@@ -1276,8 +1276,8 @@ def advance(job, stage, how=None):
             require(verify_mode(job) == "off", "verify.md says VERIFY: OFF but config.json verify.mode "
                                                f"is {verify_mode(job)} for this job")
             if job["pr"]:
-                comment("pr", job["pr"], f"### Factory: no local check\n\nconfig.json `verify.mode` is off for "
-                                         f"risk {(job['intake'] or {}).get('risk')}; gate and reviews passed.")
+                comment("pr", job["pr"], "### Factory: no local check\n\nconfig.json `verify.mode` is off: "
+                                         f"{CONFIG['verify']['off_reason'].strip()}. Gate and reviews passed.")
         elif stage == "approve":
             require(verdict == "PASS", f"verify.md says VERIFY: {verdict}, not PASS")
             proof = section(vf, "Proof")
@@ -2802,14 +2802,12 @@ def task_root(job):
 
 
 def verify_mode(job):
-    """config.json verify.mode_by_risk[risk] or verify.mode: full (the default) or off. A task across
-    services is always checked in full: its services must be seen working together. Off when every
-    service of the task is a Python one (verify boots Java services only)."""
+    """Every job is checked in Docker (full), whatever its risk or language. `off` only when
+    config.json verify.mode is "off" with a verify.off_reason (a project's explicit opt-out),
+    and never for a task across services: its services must be seen working together."""
     v = CONFIG.get("verify") or {}
-    if all(services.language(repo) == "python" for _, repo, _ in task_members(job)):
-        return "off"  # the local check boots Java services only
-    mode = (v.get("mode_by_risk") or {}).get((job.get("intake") or {}).get("risk"), v.get("mode", "full"))
-    return "off" if mode == "off" and not task_root(job) else "full"
+    off = v.get("mode") == "off" and str(v.get("off_reason") or "").strip()
+    return "off" if off and not task_root(job) else "full"
 
 
 def step_verify(out, job, owner, state):
@@ -2817,10 +2815,9 @@ def step_verify(out, job, owner, state):
         head = git(job, "rev-parse", "HEAD").stdout.strip()
         rd = round_dir(job)
         rd.mkdir(parents=True, exist_ok=True)
-        why = ("Python services only: the local check boots Java services"
-               if all(services.language(repo) == "python" for _, repo, _ in task_members(job))
-               else f"config.json verify.mode is off for risk {(job.get('intake') or {}).get('risk')}")
-        (rd / "verify.md").write_text(f"VERIFY: OFF\nCOMMIT: {head}\n\n## Why\n{why}: no local check.\n")
+        why = f"config.json verify.mode is off: {CONFIG['verify']['off_reason'].strip()}"
+        (rd / "verify.md").write_text(f"VERIFY: OFF\nCOMMIT: {head}\n\n## Why\n{why}. No local check.\n")
+        out.add("TELL", f"#{job['issue']} {job['id']}: WARNING, no local check in Docker ({why})")
         advance(job, "approve")
         return AGAIN
     root = task_root(job)

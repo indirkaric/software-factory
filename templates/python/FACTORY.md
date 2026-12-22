@@ -26,9 +26,12 @@ Boot; in a Python service this page maps them. Your reply and file contracts don
 
 ## Local check
 
-`sf-verifier` and `factory/bin/verify` boot Java services only. A Python job's local check is
-off (`VERIFY: OFF`): the gate, CI and the reviews decide. In a task across services, the Java
-services are booted and the Python one is reported as not booted.
+Exactly as for Java: `factory/bin/verify` builds the service from the job branch with its own
+`Dockerfile` and compose block (`docker-compose.yml` here, or the development repo's), runs it
+next to the real infrastructure, and `sf-verifier` calls the spec's `## Local check` over HTTP.
+The health check is `/<name>/health`; the OpenAPI document `/<name>/openapi.json`. A database
+URL in the compose environment or a `Settings` default (`postgresql+asyncpg://…`) points the
+changed service at an empty database of its own.
 
 ## Reviews
 

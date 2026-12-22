@@ -102,19 +102,20 @@
   },
   "verify": {
     "mode": "full",
-    "mode_by_risk": {},
+    "off_reason": "",
+    "stack": "auto",
+    "infra": [],
+    "auth": {
+      "provider": "keycloak",
+      "realm": "factory",
+      "client_id": "factory-app"
+    },
     "ports": [
       51000,
       51999
     ],
     "max_minutes": 45,
-    "infra": [
-      "db",
-      "auth",
-      "aws"
-    ],
-    "realm": "factory",
-    "client_id": "factory-app",
+    "boot_seconds": 300,
     "auto_rebuild": true
   }
 }

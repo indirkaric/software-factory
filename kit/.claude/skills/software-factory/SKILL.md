@@ -141,7 +141,7 @@ Report the folder and URL.
 
 A Python service (attach prints `python`): the same loop and agents; they read
 `~/.config/software-factory/templates/python/FACTORY.md` (in their prompts' rules), the gate runs
-ruff and pytest, and a job of Python services only has no local check (`VERIFY: OFF`).
+ruff and pytest, and the local check runs it in Docker like a Java service.
 
 ## Guardrails
 

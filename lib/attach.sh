@@ -43,9 +43,16 @@ if keep:
     old = json.loads(keep)
     for k in ("concurrency", "max_rounds", "auto_merge", "merge_method", "ci_wait_minutes",
               "lease_minutes", "activity_minutes", "auto_link", "services", "service_roots",
-              "github_owner", "routing", "agent_models", "surface_reviewers", "verify", "reference", "reference_roots"):
+              "github_owner", "routing", "agent_models", "surface_reviewers", "reference", "reference_roots"):
         if k in old:
             cfg[k] = old[k]
+    # verify: the project's choices over the new defaults; risk never turns the check off any more
+    v = {**cfg["verify"], **(old.get("verify") or {})}
+    v.pop("mode_by_risk", None)
+    if "auth" not in (old.get("verify") or {}) and ("realm" in v or "client_id" in v):
+        v["auth"] = {"provider": "keycloak", "realm": v.pop("realm", "factory"),
+                     "client_id": v.pop("client_id", "factory-app")}
+    cfg["verify"] = v
     cfg["protected_paths"] = sorted(set(cfg["protected_paths"]) | set(old.get("protected_paths", [])))
 cfg["base_branch"] = base
 cfg["language"] = lang
@@ -67,7 +74,7 @@ if [[ "$LANG_" == python ]] && ! grep -q '^## Software factory' "$NOTES"; then c
 
 `/software-factory run` builds the open GitHub issues labeled `factory`:
 intake → spec → build → gate (`factory/checks.sh`: ruff, pytest with coverage
->= 80 %) → review → approve → merge, one PR per issue on branch
+>= 80 %) → review → local check in Docker → approve → merge, one PR per issue on branch
 `factory/<job-id>`, each in its own worktree `.worktrees/<job-id>` with its own
 `.venv`. State is in `factory/jobs/`; `factory/bin/job` is its only writer.
 `factory/`, `.worktrees/`, `.venv/` and this file are in `.git/info/exclude`.

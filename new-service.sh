@@ -94,6 +94,20 @@ PY
   echo "    reference project for every job: $REF"
 }
 
+set_verify() {  # the local check's infra and auth in the new service's factory/config.json
+  python3 - "$TARGET/factory/config.json" "$@" <<'PY'
+import json, sys
+p, provider, *infra = sys.argv[1:]
+cfg = json.load(open(p))
+v = cfg.setdefault("verify", {})
+v["infra"] = infra
+v["auth"] = {"provider": provider, "realm": "factory", "client_id": "factory-app"} if provider == "keycloak" \
+    else {"provider": provider}
+open(p, "w").write(json.dumps(cfg, indent=2) + "\n")
+PY
+  local infra="${*:2}"; echo "    local check: infra ${infra:-none} (auth $1)"
+}
+
 commit_dev() {  # commit and push the development repo's registration of $NAME
   if (( ONLINE )) && [[ -z "$(git -C "$DEV" status --porcelain -- . ':!docker-compose.services.yml' ':!docker-mounts' ':!scripts/hosts.txt' ':!platform.md')" ]]; then
     git -C "$DEV" add docker-compose.services.yml docker-mounts scripts/hosts.txt platform.md
@@ -164,6 +178,7 @@ if [[ "$KIND" == python ]]; then
   (( ONLINE )) && publish
   "$HERE/software-factory" attach "$TARGET" >/dev/null && echo "    factory attached (labels, factory/ excluded from git)"
   set_ref
+  set_verify none
   if [[ -x "$DEV/scripts/add-service.sh" ]]; then
     step "development repo $DEV"
     if grep -q -- '--python' "$DEV/scripts/add-service.sh"; then
@@ -208,6 +223,9 @@ git -C "$TARGET" commit -q -m "Initial $NAME service from the software factory s
 (( ONLINE )) && publish
 "$HERE/software-factory" attach "$TARGET" >/dev/null && echo "    factory attached (labels, factory/ excluded from git)"
 set_ref
+if [[ "$ROLE" == proxy ]]; then set_verify keycloak auth
+elif [[ "$DATABASE" == mongo ]]; then set_verify keycloak mongodb auth
+else set_verify keycloak db auth; fi
 if [[ -x "$DEV/scripts/add-service.sh" ]]; then
   step "development repo $DEV"
   if [[ "$ROLE" == persistence && "$DATABASE" == mongo ]]; then
