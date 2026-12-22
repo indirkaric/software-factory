@@ -12,7 +12,11 @@ the gate copies that checks.md (with a `REUSED FROM round-<N> (<sha>)` line) and
 When the builder's Stop hook already ran checks.sh on the same commit, with a
 clean tree and the same checks.sh and config.json, the gate reuses that run
 instead of building again (never for --merge, which runs after syncing with the
-base branch).
+base branch). A reused run that was killed (exit 143/137) is never reused.
+
+A run that failed only because a container or Docker could not start (checklog.environment: no
+assertion, compile error or checkstyle violation failed) is run once more; only a second failure
+fails the gate, and checks.md's Cause says "environment" with the matched line.
 
 The gate runs the main checkout's factory/checks.sh inside the job's worktree,
 so a branch can't change the checks it is judged by. It also fails when the
@@ -77,6 +81,7 @@ def clean(worktree):
 
 
 HOOK_RUN = ".hook-checks.json"
+KILLED = {137, 143, -9, -15}  # SIGKILL / SIGTERM, from bash or as Python reports a killed child
 
 
 def reused_run(round_dir, worktree, commit):
@@ -125,9 +130,18 @@ def gate(job_id, merge):
         sys.exit(0)
     protected = protected_changes(worktree)
     reused = None if merge else reused_run(round_dir, worktree, commit)
+    notes = []
+    if reused and reused["code"] in KILLED:
+        notes.append(f"the builder's run on this commit was killed (exit {reused['code']}): not reused")
+        reused = None
     if reused:
         code, log, seconds = reused["code"], reused["log"], reused["seconds"]
     else:
+        code, log, seconds = run_checks(worktree)
+    env = checklog.environment(log) if code != 0 else None
+    if env:
+        notes.append(f"the {'reused ' if reused else ''}run failed on the environment ({env}): ran checks.sh again")
+        reused = None
         code, log, seconds = run_checks(worktree)
     verdict = "PASS" if code == 0 and not protected else "FAIL"
     name = "merge-checks" if merge else "checks"
@@ -138,6 +152,7 @@ def gate(job_id, merge):
         + (" (the builder's run on this exact commit, reused)" if reused else ""),
         f"Protected paths: {'changed: ' + ', '.join(protected) if protected else 'none changed'}",
         f"Commit {commit[:7]}" + (", synced with the latest main before merging" if merge else ""),
+        *(n[0].upper() + n[1:] for n in notes),
     ]
     (round_dir / f"{name}.md").write_text(
         f"GATE: {verdict}\nCOMMIT: {commit}\nCHECKS: {checks_sha()}\n\n"
@@ -149,6 +164,7 @@ def gate(job_id, merge):
     )
     print(f"GATE: {verdict} ({job_id} round {job['round']}, checks.sh exit {code} in {seconds}s"
           + (", reused the builder's run" if reused else "")
+          + "".join(f"; {n}" for n in notes)
           + (f", protected paths changed: {', '.join(protected)}" if protected else "") + ")")
     sys.exit(0 if verdict == "PASS" else 1)
 
@@ -165,6 +181,8 @@ def hook():
     worktree = job["worktree"]
     commit = git(worktree, "rev-parse", "HEAD").strip()
     code, log, seconds = run_checks(worktree)
+    if code != 0 and checklog.environment(log):  # a container didn't start: not the builder's fault
+        code, log, seconds = run_checks(worktree)
     if job["round"] >= 1:
         # the gate reuses this when nothing changes before it runs
         (FACTORY / "jobs" / job_id / f"round-{job['round']}" / HOOK_RUN).write_text(json.dumps({
