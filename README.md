@@ -97,7 +97,9 @@ issue ─► intake ─► spec ─► build ─► gate ─► review ─► ve
                                            security        the dev stack        squash-merges
 ```
 
-At most 3 rounds; anything that fails the last round, or that the approver won't merge on
+Before the gate the factory merges a moved base into the branch (a conflict goes back to the
+builder first); a round that changes only docs gets a light gate, and a round whose only review
+blockers are docs doesn't count. At most 3 such rounds; anything that fails the last round, or that the approver won't merge on
 its own (security, non-additive migrations, new plugins, CI changes, breaking API), waits for
 you as `factory:needs-human` with a precise question on the PR. An authorization or schema
 change the issue explicitly asks for is the work itself, so it merges. You can approve an

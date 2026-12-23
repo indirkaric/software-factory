@@ -77,7 +77,8 @@ class IntakeTest(FactoryCase):
     def test_needs_info_labels_the_issue(self):
         job = self.advance(self.intake("NEEDS-INFO"), "needs-info")
         self.assertEqual("needs-info", job["stage"])
-        self.assertTrue(any(c[:3] == ["issue", "edit", "1"] and "--add-label" in c for c in self.gh_calls()))
+        self.assertTrue(any(c[:3] == ["api", "-X", "POST"] and c[3].endswith("/issues/1/labels")
+                            and "labels[]=factory:needs-info" in c for c in self.gh_calls()))
 
 
 class BuildToGateTest(FactoryCase):

@@ -235,6 +235,86 @@ class GateRerunTest(GateCase):
         self.assertEqual(2, self.runs())
 
 
+CONNECTION_REFUSED = """[ERROR] Tests run: 8, Failures: 0, Errors: 8, Skipped: 0, Time elapsed: 9.9 s <<< ERROR! -- in com.x.OutboxIT
+Caused by: java.net.ConnectException: Connection refused
+"""
+
+
+class GateThroughputTest(GateCase):
+    def commit(self, name, text="x\n"):
+        path = self.worktree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        git(self.worktree, "add", ".")
+        git(self.worktree, "commit", "-qm", name)
+
+    def next_round(self, n):
+        self.round = self.factory / f"jobs/001-x/round-{n}"
+        self.round.mkdir(parents=True, exist_ok=True)
+        (self.round.parent / "job.json").write_text(json.dumps({"worktree": str(self.worktree), "round": n}))
+
+    def test_connection_refused_is_the_environment(self):
+        log = load_checklog()
+        self.assertIn("Connection refused", log.environment(CONNECTION_REFUSED))
+        self.assertIsNone(log.environment(CONNECTION_REFUSED + TEST_FAILURE))
+
+    def test_the_gate_waits_for_a_running_hook_and_reuses_its_run(self):
+        sleeper = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(sleeper.kill)
+        (self.round / ".hook-running").write_text(json.dumps({"pid": sleeper.pid}))
+
+        def finish_hook():
+            import time
+            time.sleep(3)
+            self.hook_run(0, "[INFO] BUILD SUCCESS\n")
+            (self.round / ".hook-running").unlink()
+        import threading
+        t = threading.Thread(target=finish_hook)
+        t.start()
+        code, out = self.gate()
+        t.join()
+        self.assertEqual(0, code, out)
+        self.assertEqual(0, self.runs(), "the gate reused the hook's run instead of building again")
+        self.assertIn("reused", self.checks_md())
+
+    def test_a_dead_hook_marker_is_not_waited_for(self):
+        (self.round / ".hook-running").write_text(json.dumps({"pid": 999999}))
+        self.queue((0, "[INFO] BUILD SUCCESS\n"))
+        self.assertEqual(0, self.gate()[0])
+        self.assertEqual(1, self.runs())
+
+    def test_a_docs_only_round_gets_the_light_gate(self):
+        self.queue((0, "[INFO] BUILD SUCCESS\n"))
+        self.assertEqual(0, self.gate()[0])
+        self.next_round(2)
+        self.commit("docs/learnings.md")
+        self.commit("README.md")
+        code, out = self.gate()
+        self.assertEqual(0, code, out)
+        self.assertEqual(1, self.runs(), "no build for a docs-only round")
+        self.assertIn("LIGHT FROM round-1", self.checks_md())
+
+    def test_a_code_change_after_the_pass_is_built(self):
+        self.queue((0, "[INFO] BUILD SUCCESS\n"), (0, "[INFO] BUILD SUCCESS\n"))
+        self.gate()
+        self.next_round(2)
+        self.commit("docs/learnings.md")
+        self.commit("src/main/java/A.java")
+        self.assertEqual(0, self.gate()[0])
+        self.assertEqual(2, self.runs())
+        self.assertNotIn("LIGHT", self.checks_md())
+
+    def test_a_failure_on_a_commit_whose_hook_passed_runs_once_more(self):
+        h = json.loads("{}")
+        self.hook_run(0, "[INFO] BUILD SUCCESS\n")
+        data = json.loads((self.round / ".hook-checks.json").read_text())
+        data["clean"] = False  # not reusable, but it passed on this commit
+        (self.round / ".hook-checks.json").write_text(json.dumps(data))
+        self.queue((1, "[ERROR] something odd\n"), (0, "[INFO] BUILD SUCCESS\n"))
+        self.assertEqual(0, self.gate()[0])
+        self.assertEqual(2, self.runs())
+
+
 class BackgroundChecksTest(GateCase):
     """factory/bin/checks: the builder starts checks.sh in the background and polls it."""
 

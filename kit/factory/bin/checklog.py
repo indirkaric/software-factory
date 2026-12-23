@@ -20,7 +20,9 @@ from pathlib import Path
 ENVIRONMENT = re.compile(
     r"ContainerLaunchException|Could not connect to Ryuk|Timed out waiting for container port"
     r"|Ryuk.*\b404\b|\b404\b.*[Rr]yuk|Could not find a valid Docker environment"
-    r"|Container startup failed|DockerClientProviderStrategy.*(failed|not available)")
+    r"|Container startup failed|DockerClientProviderStrategy.*(failed|not available)"
+    r"|java\.net\.ConnectException: Connection refused|Connection to localhost:\d+ refused"
+    r"|No such container")
 REAL_FAILURE = re.compile(
     r"<<< FAILURE!|COMPILATION ERROR|AssertionError|AssertionFailedError|ComparisonFailure"
     r"|Checkstyle violations?|^\s*E\s+assert |^FAILED .*(assert|Error)", re.M)

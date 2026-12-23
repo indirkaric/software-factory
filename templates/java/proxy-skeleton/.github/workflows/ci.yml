@@ -1,9 +1,10 @@
 name: ci
 
-# Unit tests, JaCoCo coverage and checkstyle on every push and pull request.
+# Unit tests, JaCoCo coverage and checkstyle on pushes to main and on pull requests (a job branch runs once, as its PR).
 # The software factory waits for this workflow before it merges a PR.
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:

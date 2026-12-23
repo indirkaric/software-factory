@@ -59,6 +59,10 @@ Ask as rarely as possible. Gather every `ASK` that is pending across all running
 them in **one** `AskUserQuestion` (a question per ASK). For each yes run its `YES` command
 (a `<path|owner/repo>` placeholder: put the user's answer there), for each no its `NO`, then
 `job next` for that job. Meanwhile keep driving the other jobs: one question never stops the run.
+Ask each ASK as soon as it appears (with any others pending then), never only at the run's end:
+a `needs-human` job asks right away (yes merges as is via `job approve`, in the background; no
+sends one more round). An answer of their own on it: `job feedback` with their words, or `job
+reject` if they say so. `DECIDE` questions come before the build: yes/no as printed.
 
 Services are linked without a question when the factory can find them (`config.json`
 `auto_link`: `known`, the default; `ask` = always ask; `always`). It finds a service next to
@@ -100,7 +104,7 @@ concurrency limit and the claims hold across all of them.
   <repo>.`; on its reply `job retro <id>`. Then **lessons**.
 - **lessons**: show `job lessons` in Bosnian (each proposed lesson, kind, jobs that saw it), ask
   which to accept (`L1 L3`, `all`, `none`): `job lessons accept <ids>`, `drop` the rest; never
-  without the user. Seen in 3+ jobs: offer to move it into CLAUDE.md (diff, commit on the base
+  without the user. A lesson the factory's code now does: `job lessons done <ids> <ref>`. Seen in 3+ jobs: offer to move it into CLAUDE.md (diff, commit on the base
   branch on their yes, then `job lessons drop <id>`).
   Relay its `rag` lines (indexed, or unsynced while rag-service is down: `job rag sync` later).
 - **stats**: `job stats` + two lines on it (first-pass rate, who sends jobs back, earlier vs later,

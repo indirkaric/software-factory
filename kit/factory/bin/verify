@@ -24,7 +24,8 @@ Usage:
   verify <job> token [<role>]             only the credential (a token or key) for a test role
   verify <job> smoke                      every running app's GET endpoints without parameters
                                           (OpenAPI), as the first role: anything 5xx is broken
-  verify <job> logs [<service>]           the last 200 log lines of the task's apps
+  verify <job> logs [<service>]           the last 200 log lines of the task's apps; `stack:<service>`:
+                                          the stack's own container (Postgres `duration:` lines)
   verify <job> exec <service> <cmd> ...   run a command in a stack service the task uses (infra:
                                           a SELECT in Postgres, a Kafka consumer), to see side effects
   verify <job> fault <service> stop|start|pause|unpause
@@ -63,6 +64,11 @@ compose block; that is the job's to add, never a SKIP. A job whose spec has `REQ
 <commit> [GET <path>]` lines needs that service's container to run an image labeled
 org.opencontainers.image.revision with the commit and not older than its origin/<base> (a stale
 or stopped one is rebuilt from a clean checkout first, verify.auto_rebuild).
+
+A caller or callee the branch doesn't change runs the stack's own image when nothing that builds it
+differs (REUSED lines); image builds take the Docker host's lock (as Testcontainers builds do). A
+stack container of a service the run also runs that consumes Kafka is stopped for the run (TWIN
+lines; it would steal the run's events) and started again by `down`/`gc`.
 
 Parallel sessions: every running app holds a lease in ~/.cache/software-factory/run (project,
 port, databases), taken under one lock. The factory never stops a container it didn't start;
@@ -272,6 +278,63 @@ def rebuild(svc):
             return None
         finally:
             subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+
+
+def stack_image(service):
+    """(image id, revision) of the stack's running container of service, or (None, '')."""
+    running, rev = container_revision(service)
+    if not running or not rev:
+        return None, ""
+    cid = compose("ps", "-q", "--status", "running", service, check=False).stdout.split()
+    r = subprocess.run(["docker", "inspect", "-f", "{{.Image}}", cid[0]], capture_output=True, text=True) if cid else None
+    return (r.stdout.strip() or None, rev) if r and r.returncode == 0 else (None, "")
+
+
+def reusable_image(name, wt, wcfg):
+    """An app the branch doesn't change (a caller or callee in a repo that is its own stack): the
+    stack's running image when nothing that builds it differs between its revision and the
+    branch. (image, revision) or None: then it is built from the branch as before."""
+    if VCFG.get("reuse_stack_images", True) is False:
+        return None
+    image, rev = stack_image(name)
+    if not image or not has_commit(wt, rev):
+        return None
+    diff = subprocess.run(["git", "-C", str(wt), "diff", "--name-only", rev, "HEAD"], capture_output=True, text=True)
+    if diff.returncode != 0:
+        return None
+    files = [f for f in diff.stdout.split() if f and not stack.NO_BUILD.search(f)]
+    if files and name in stack.changed_apps(wcfg, wt, files):
+        return None
+    return image, rev
+
+
+def kafka_twins(apps):
+    """Stack containers of the services the run also runs that consume Kafka: they share the
+    run's consumer groups and steal its events (messages stay QUEUED). {name: [container ids]}."""
+    if VCFG.get("stop_stack_twins", "kafka") == "never":
+        return {}
+    out = {}
+    for a in apps:
+        if not re.search(r"kafka", stack.app_text(a["def"], a["context"]) or "", re.I):
+            continue
+        cids = stack_containers(stack_project(), a["name"], running=True)
+        if cids:
+            out[a["name"]] = cids
+    return out
+
+
+def docker_lock():
+    """The Docker host's lock, shared with factory/bin/mvn's Testcontainers builds: one heavy
+    Docker user at a time (image builds of a run, load tests). Held until the returned file closes."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "software-factory"
+    cache.mkdir(parents=True, exist_ok=True)
+    fh = open(cache / "docker.lock", "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("verify: another job's checks use Docker (the Docker lock); waiting for it", flush=True)
+        fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
 
 
 def fixable(reason):
@@ -1069,6 +1132,10 @@ def plan_run(tid, members):
             for n in changed + callers + callees:
                 kind = "changed" if n in changed else "caller" if n in callers else "callee"
                 apps[n] = app_entry(n, pool[n], wt, wt, kind, m if n in changed else None)
+                if kind != "changed":
+                    reuse = reusable_image(n, wt, wcfg)
+                    if reuse:
+                        apps[n]["reuse"], apps[n]["reuse_rev"] = reuse
         members = [m for m in members if Path(m["repo"]).resolve() != REPO.resolve()]
     for m in members:
         name, defn, root = member_block(m, cfg)
@@ -1248,8 +1315,8 @@ def up(job_id, extra):
         for a in apps:
             a["port"] = pick_port(picked)
             picked.append(a["port"])
-            a["task"], a["sha"] = tid, head(a["context"])
-            a["image"] = f"sfv/{norm(a['name'])}:{norm(tid)}"[:128]
+            a["task"], a["sha"] = tid, a.get("reuse_rev") or head(a["context"])
+            a["image"] = a.get("reuse") or f"sfv/{norm(a['name'])}:{norm(tid)}"[:128]
             m = a["member"]
             a["key"] = m["job"] if m else "base-" + norm(tid)
             a["log"] = (m["logdir"] if m else tdir) / f"verify-{norm(a['name'])}.log"
@@ -1289,10 +1356,36 @@ def up(job_id, extra):
     run_file = run_dir / "compose.yml"
     run_file.write_text(json.dumps(stack.run_project(apps, network), indent=2))  # JSON is YAML
     dc = ["docker", "compose", "-p", project, "-f", str(run_file)]
-    built = subprocess.run([*dc, "build"], capture_output=True, text=True)
+    for a in apps:
+        if a.get("reuse"):
+            print(f"REUSED: {a['name']} the stack's image ({a['reuse_rev'][:7]}): nothing that builds it changed")
+    to_build = [a["name"] for a in apps if not a.get("reuse")]
+    if to_build:
+        lock = docker_lock()
+        try:
+            built = subprocess.run([*dc, "build", *to_build], capture_output=True, text=True)
+        finally:
+            lock.close()
+    else:
+        built = subprocess.CompletedProcess([], 0, "", "")
     if built.returncode != 0:
         down_task(tid, quiet=True)
         die(f"docker build failed (the job's code or Dockerfile):\n{(built.stderr or built.stdout).strip()[-2500:]}")
+    twins = kafka_twins(apps)
+    if twins:
+        with locked():
+            path = faults_path(tid)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            held = held_faults(path)
+            for name, cids in twins.items():
+                code, out = docker_action("stop", cids)
+                if code == 0:
+                    held[STACK_PREFIX + name] = {"action": "stop", "containers": cids}
+                    print(f"TWIN: stopped the stack's {name} (it shares the run's Kafka consumer groups); "
+                          "down restarts it")
+                else:
+                    print(f"TWIN: couldn't stop the stack's {name}: {out[-200:]}")
+            path.write_text(json.dumps(held))
     res = subprocess.run([*dc, "up", "-d", "--wait", "--wait-timeout", str(BOOT_SECONDS)], capture_output=True, text=True)
     if res.returncode != 0:
         fail_boot(tid, project, apps, res.stderr or res.stdout)
@@ -1426,6 +1519,14 @@ def smoke(job_id):
 
 
 def logs(job_id, service=None):
+    if service and service.startswith(STACK_PREFIX):  # the stack's own container (Postgres `duration:` lines)
+        name = service[len(STACK_PREFIX):]
+        cids = stack_containers(stack_project(), name)
+        if not cids:
+            die(f"the stack has no container of {name} (project {stack_project()})")
+        r = subprocess.run(["docker", "logs", "--tail", "300", cids[0]], capture_output=True, text=True)
+        print(f"== {STACK_PREFIX}{name}\n{r.stdout}{r.stderr}")
+        return
     for l in task_apps(job_id):
         if service and l["service"] != service:
             continue

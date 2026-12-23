@@ -48,6 +48,13 @@ elif kind == "api" and "/actions/runs?" in verb:
     out({"workflow_runs": state.get("runs", [])})
 elif kind == "api" and "/actions/runs/" in verb:
     out({"jobs": []})
+elif kind == "api" and "-X" in args and "/labels" in " ".join(args):
+    pass
+elif kind == "api" and "-X" in args and "/pulls/" in " ".join(args):
+    body = next((a[5:] for a in args if a.startswith("body=")), None)
+    if body is not None:
+        pr["body"] = body
+        save()
 elif kind == "run" and verb == "view":
     out("")
 elif kind == "issue" and verb == "view":
