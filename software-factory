@@ -13,6 +13,11 @@
 #                                          new development repo (compose: Postgres, Keycloak, LocalStack, MongoDB)
 #   software-factory doctor [dir]          check the tools, the token's GitHub permissions, a repo
 #   software-factory attach [dir]          (run by /software-factory) put factory/ into a service repo
+#   software-factory waiting [--json] [dir...]
+#                                          what waits on you in every repo with factory/: needs-human,
+#                                          needs-info, DECIDE, skipped local checks, lessons, retros
+#   software-factory brief [--json] [--no-github] [--out <dir>] [dir...]
+#                                          daily overview (JSON + HTML page in ~/.cache/software-factory/brief)
 #
 # Day to day you only use Claude Code, opened in a service folder:
 #   /software-factory run           every open GitHub issue labeled `factory` → one PR each
@@ -25,7 +30,7 @@ CONF="$HOME/.config/software-factory"
 CFG="$CONF/config.env"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
-usage() { sed -n '2,20p' "$HERE/software-factory" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,25p' "$HERE/software-factory" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 fail() { echo "software-factory: $*" >&2; exit 1; }
 need_setup() { [[ -f "$CFG" ]] || fail "run '$HERE/software-factory setup' first"; }
 cfg() { [[ -f "$CFG" ]] && sed -n "s/^$1=//p" "$CFG" | tail -1 || true; }
@@ -65,6 +70,8 @@ attach() {  # attach <repo root>
   if [[ ! -f "$dir/factory/.stamp" || "$(cat "$dir/factory/.stamp")" != "$want" ]]; then
     "$HERE/lib/attach.sh" "$dir" "$want"
   fi
+  mkdir -p "$CONF"  # remembered for `waiting` and `brief`
+  grep -qxF "$dir" "$CONF/repos" 2>/dev/null || echo "$dir" >> "$CONF/repos"
   if [[ -f "$dir/CLAUDE.md" ]]; then echo "CLAUDE.md: ok"; else echo "CLAUDE.md: missing"; fi
 }
 
@@ -100,6 +107,9 @@ case "$cmd" in
     [[ "$kind" == java || "$kind" == proxy || "$kind" == python || "$kind" == dev ]] \
       || fail "kind is java, java proxy, python or dev, not '$kind'"
     exec "$HERE/new-service.sh" --name "$name" --kind "$kind" --dir "$(projects_dir)" "$@" ;;
+
+  waiting|brief|repos)
+    exec python3 "$HERE/lib/fleet.py" "$cmd" "$@" ;;
 
   doctor)
     exec "$HERE/lib/doctor.sh" "${1:-.}" ;;

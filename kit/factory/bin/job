@@ -70,6 +70,19 @@ Usage:
                                  list the lessons, or accept/drop them; accepted service lessons go to
                                  factory/lessons.md (the agents read it), factory ones to backlog.md;
                                  every accepted (or dropped) lesson is upserted into rag-service too
+  job lessons issue <L…|all> [--dry-run]
+                                 a factory lesson seen in 3+ jobs (not done, no issue yet; `job retro`
+                                 and `job lessons` print `ISSUE?` lines for them): --dry-run shows
+                                 the software-factory issue (lesson, jobs with evidence, suggested
+                                 change); without it, creates it (`gh issue create -R <factory repo>`,
+                                 config.json factory_repo or the installed checkout's origin) and
+                                 records `issue: <url>` in the lesson. Only on the user's yes
+  job waiting [--json]           what waits on the user here: needs-human (the escalation's why),
+                                 needs-info, open DECIDE questions, skipped local checks, proposed
+                                 lessons, lessons ready to become issues, pending retros; each with
+                                 a recommendation and the exact commands. Reads only
+  job brief [--no-github]        JSON for `software-factory brief`: waiting, stuck jobs, PRs with red
+                                 CI or conflicts, leftover worktrees, last day's costs, stats. Reads only
   job rag status|sync            the optional knowledge base (config.json rag): reachable, unsynced
                                  lessons; sync pushes them (also at the start of `job queue`). With
                                  it, `job next` writes <job folder>/context-<agent>.md before a spawn
@@ -125,7 +138,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import modules  # noqa: E402
 import services  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[2]
+# SF_REPO: read another repo's factory/ with this script (`software-factory waiting|brief` use it
+# to read every attached repo with the newest code, read-only). Never passed on to a child.
+REPO = Path(os.environ.pop("SF_REPO", "") or Path(__file__).resolve().parents[2]).resolve()
 FACTORY = REPO / "factory"
 JOBS = FACTORY / "jobs"
 BIN = FACTORY / "bin"
@@ -2375,6 +2390,8 @@ def cmd_retro(job):
     save(job)
     print(f"{job['id']}: retro, proposed {', '.join(added) or 'none'}"
           + (f", seen again {', '.join(seen)}" if seen else ""))
+    for line in propose_issue_lines(read_lessons()):
+        print(line)
 
 
 def cmd_lessons(args):
@@ -2388,9 +2405,18 @@ def cmd_lessons(args):
                 rows = [x for x in items if x["status"] == status]
                 print(f"{status.upper()} ({len(rows)})")
                 for x in rows:
-                    print(f"  {x['id']:<4} {x['kind']:<7} x{len(x['sources'])}  {x['text']}")
+                    print(f"  {x['id']:<4} {x['kind']:<7} x{len(x['sources'])}  {x['text']}"
+                          + (f"  ({x['issue']})" if x.get("issue") else ""))
+            for line in propose_issue_lines(items):
+                print(line)
             return
         action, ids = args[0], args[1:]
+        if action == "issue":
+            dry = "--dry-run" in ids
+            ids = [i for i in ids if i != "--dry-run"]
+            require(ids, "lessons issue <L…|all> [--dry-run]")
+            # outside the lock: gh may take a while; cmd_lesson_issue locks to record the URL
+            return "issue", ids, dry
         if action == "done":
             # A lesson the factory's code now does: retired from the agents and RAG, kept on record.
             require(len(ids) >= 2, "lessons done <L1 L2 …> <commit|PR|issue that fixed them>")
@@ -2407,7 +2433,8 @@ def cmd_lessons(args):
             print(f"done {', '.join(x['id'] for x in pick)} (fixed by {ref})")
             rag_report(pushed)
             return
-        require(action in {"accept", "drop"} and ids, "lessons [accept|drop <L1 L2 …>|all] | done <L…> <ref>")
+        require(action in {"accept", "drop"} and ids,
+                "lessons [accept|drop <L1 L2 …>|all] | done <L…> <ref> | issue <L…|all> [--dry-run]")
         pick = ([x for x in items if x["status"] == "proposed"] if ids == ["all"]
                 else [x for x in items if x["id"] in ids])
         missing = set(ids) - {x["id"] for x in pick} - {"all"}
@@ -2425,6 +2452,9 @@ def cmd_lessons(args):
             save_lessons(items)
     print(f"{'accepted' if action == 'accept' else 'dropped'} {', '.join(x['id'] for x in pick) or 'none'}")
     rag_report(pushed)
+    if action == "accept":
+        for line in propose_issue_lines(read_lessons()):
+            print(line)
 
 
 def pct(a, b):
@@ -2469,6 +2499,295 @@ def cmd_stats():
     pending = sum(j["stage"] in TERMINAL and not j.get("retro") for j in all_jobs())
     print(f"lessons: {count['accepted']} accepted, {count['proposed']} proposed; jobs without a retro: {pending}")
     rag_stats()
+
+
+# ---- What waits on the user, the brief, lessons that become factory issues --------------
+#
+# `job waiting` and `job brief` only read: job.json (peek, no lock), the job's files, lessons.json
+# and (brief) `gh pr list`. `software-factory waiting|brief` runs them in every attached repo
+# (SF_REPO) and puts the results together. Each item carries the exact commands that answer it.
+
+ISSUE_AT = 3  # a factory lesson seen in this many jobs becomes a proposed software-factory issue
+WHO_FILES = {"factory": "kit/factory/bin/ (job, gate, verify) or kit/.claude/skills/software-factory/SKILL.md",
+             "orchestrator": "kit/.claude/skills/software-factory/SKILL.md"}
+
+
+def read_lessons():
+    """lessons.json without the lock: for listing only."""
+    try:
+        return json.loads(LESSONS.read_text()) if LESSONS.exists() else []
+    except ValueError:
+        return []
+
+
+def issue_candidates(items):
+    """Factory lessons seen in ISSUE_AT+ jobs, not done or dropped, with no issue yet."""
+    return [x for x in items if x["kind"] == "factory" and x["status"] in {"proposed", "accepted"}
+            and len(x["sources"]) >= ISSUE_AT and not x.get("issue")]
+
+
+def factory_repo():
+    """owner/repo of the software-factory repo: config.json `factory_repo`, else the origin of the
+    checkout `software-factory setup` linked (~/.config/software-factory/templates → <repo>/templates)."""
+    if CONFIG.get("factory_repo"):
+        return CONFIG["factory_repo"]
+    conf = Path(os.environ.get("SF_CONF", Path.home() / ".config/software-factory"))
+    home = (conf / "templates").resolve().parent
+    url = subprocess.run(["git", "-C", str(home), "remote", "get-url", "origin"], capture_output=True, text=True).stdout
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?\s*$", url)
+    return m.group(1) if m else None
+
+
+def issue_draft(x):
+    """(title, body) of the software-factory issue a repeated factory lesson proposes."""
+    text = re.sub(r"^\[[\w -]+\]\s*", "", x["text"]).strip()
+    who = (re.match(r"^\[([\w -]+)\]", x["text"]) or [None, "factory"])[1].strip().lower()
+    title = text.split(";")[0].split(". ")[0].rstrip(".")
+    title = (title[:90].rsplit(" ", 1)[0] + "…") if len(title) > 90 else title
+    rows, words = [], set(re.findall(r"[a-z]{4,}", text.lower()))
+    for jid in x["sources"]:
+        d = job_dir(jid)
+        retro = d / "retro.md"
+        cost = header(retro).get("COST", "") if retro.exists() else ""
+        what = [w.lstrip("-* ").strip() for w in (section(retro, "What happened") or "").splitlines()
+                if w.strip()] if retro.exists() else []
+        # the line of the retro that shows this lesson best: most words in common with it
+        first = max(what, key=lambda w: len(words & set(re.findall(r"[a-z]{4,}", w.lower()))), default="")
+        rounds = len([p for p in d.glob("round-*") if p.is_dir()])
+        rows.append(f"- `{jid}` ({REPO.name}), {rounds} round(s){f'; {cost}' if cost else ''}: "
+                    f"`factory/jobs/{jid}/retro.md`" + (f"\n  > {first[:300]}" if first else ""))
+    target = WHO_FILES.get(who) or f"kit/.claude/agents/sf-{who}.md"
+    body = (f"Factory lesson {x['id']} of `{REPO.name}`, seen in {len(x['sources'])} jobs "
+            f"(status {x['status']}).\n\n## Lesson\n\n> {x['text']}\n\n## Jobs that saw it\n\n" + "\n".join(rows)
+            + f"\n\n## Suggested change\n\nMake the factory do this itself instead of relying on agents reading the "
+            f"lesson: {text} Likely in `{target}`. Once merged, retire it in `{REPO.name}`: "
+            f"`factory/bin/job lessons done {x['id']} <PR>`.\n\n<!-- factory-lesson {REPO.name} {x['id']} -->\n")
+    return title, body
+
+
+def cmd_lesson_issue(ids, dry):
+    """Show (--dry-run) or create the software-factory issue of each repeated factory lesson."""
+    repo = factory_repo()
+    require(repo, "can't tell the software-factory repo: set config.json factory_repo (owner/repo)")
+    items = read_lessons()
+    pick = issue_candidates(items) if ids == ["all"] else [x for x in items if x["id"] in ids]
+    missing = set(ids) - {x["id"] for x in pick} - {"all"}
+    require(not missing, f"no lesson {', '.join(sorted(missing))}")
+    for x in pick:
+        require(x["kind"] == "factory", f"{x['id']} is a service lesson; only factory lessons become issues")
+        title, body = issue_draft(x)
+        if dry:
+            print(f"ISSUE {x['id']} -R {repo}\nTITLE: {title}\n\n{body}")
+            continue
+        require(not x.get("issue"), f"{x['id']} already has {x.get('issue')}")
+        url = gh("issue", "create", "-R", repo, "--title", title, "--body", body).strip().splitlines()[-1]
+        with lessons_lock() as fresh_items:
+            for y in fresh_items:
+                if y["id"] == x["id"]:
+                    y["issue"] = url
+            save_lessons(fresh_items)
+        print(f"{x['id']}: {url}")
+
+
+def propose_issue_lines(items):
+    return [f"ISSUE? {x['id']} seen in {len(x['sources'])} jobs: {x['text'][:120]} → "
+            f"`job lessons issue {x['id']} --dry-run` to see it, `job lessons issue {x['id']}` to file it"
+            for x in issue_candidates(items)]
+
+
+def escalation_why(job):
+    esc = job_dir(job["id"]) / job.get("escalation", "decision.md")
+    if not esc.exists():
+        return f"see {job.get('escalation', 'decision.md')}"
+    return " ".join((esc.read_text().split("\n", 1)[1:] or [""])[0].split())[:300]
+
+
+def latest_verify(job):
+    """The job's current round's verify.md, if its local check was skipped (SKIP) on the environment."""
+    vf = round_dir(job) / "verify.md" if job["round"] else None
+    return vf if vf and first_line(vf) == "VERIFY: SKIP" else None
+
+
+def waiting_items():
+    """Everything in this repo that waits on the user, each with a recommendation and commands."""
+    job_cmd = f"{BIN}/job"
+    items = []
+
+    def add(kind, j, need, recommend, **commands):
+        items.append({"repo": str(REPO), "service": REPO.name, "kind": kind,
+                      "issue": j["issue"] if j else None, "job": j["id"] if j else None,
+                      "url": (j.get("pr_url") or j.get("issue_url")) if j else None,
+                      "need": need, "recommend": recommend, "commands": commands})
+
+    for j in all_jobs():
+        jid, stage = j["id"], j["stage"]
+        feedback = f"{job_cmd} feedback {jid} <<'EOF'\n<your feedback>\nEOF"
+        reject = f"{job_cmd} reject {jid} <<'EOF'\n<your reason>\nEOF"
+        skip = latest_verify(j)
+        if stage == "needs-human" and skip and verify_skipped(j):
+            add("verify-skip", j, "local check skipped, the environment lacks: "
+                + ("; ".join(needs_lines(skip)) or "see verify.md"),
+                "reverify once the environment has it (refused while `verify preflight` still blocks)",
+                reverify=f"{job_cmd} reverify {jid}", preflight=f"{BIN}/verify preflight {jid}", reject=reject)
+        elif stage == "needs-human":
+            last = j["round"] >= j["round_limit"]
+            add("needs-human", j, escalation_why(j),
+                "yes if the open findings are fine for you, otherwise reject (no rounds left)" if last
+                else "no: one more round on the open findings keeps the factory in charge",
+                yes=f"echo 'Approved as is.' | {job_cmd} approve {jid}",
+                no=f"echo 'Address the open findings of round {j['round']} (reviews, checks, verify, "
+                   f"decision.md) and nothing else.' | {job_cmd} feedback {jid}",
+                feedback=feedback, reject=reject)
+        elif stage == "needs-info":
+            q = section(job_dir(jid) / "intake.md", "Questions") if (job_dir(jid) / "intake.md").exists() else None
+            add("needs-info", j, " ".join((q or "intake asked the issue's author for more").split())[:300],
+                "answer on the issue (or let its author), then intake runs again",
+                answer=f"gh issue comment {j['issue']} --body '<your answer>' && {job_cmd} advance {jid} intake",
+                reject=reject)
+        elif stage == "spec":
+            for i, q in enumerate(decide_lines(job_dir(jid) / "spec.md"), start=1):
+                if str(i) not in (j.get("decided") or {}):
+                    add("decide", j, q, "yes keeps the spec as written; no sends the job to a human",
+                        yes=f"{job_cmd} decide {jid} {i} yes", no=f"{job_cmd} decide {jid} {i} no")
+        elif stage == "verify" and skip and not j.get("reverify_ok"):
+            add("verify-skip", j, f"local check skipped ({skips(REPO, j)} of {MAX_SKIPS}), the environment lacks: "
+                + ("; ".join(needs_lines(skip)) or "see verify.md"),
+                "fix what it needs, then reverify (refused while `verify preflight` still blocks)",
+                reverify=f"{job_cmd} reverify {jid}", preflight=f"{BIN}/verify preflight {jid}")
+    lessons = read_lessons()
+    proposed = [x for x in lessons if x["status"] == "proposed"]
+    if proposed:
+        often = [x["id"] for x in proposed if len(x["sources"]) >= 2]
+        add("lessons", None, f"{len(proposed)} proposed lesson(s): "
+            + "; ".join(f"{x['id']} ({x['kind']}, x{len(x['sources'])}) {x['text'][:90]}" for x in proposed[:5])
+            + (" …" if len(proposed) > 5 else ""),
+            (f"accept {' '.join(often)} (seen in 2+ jobs); read the rest" if often
+             else "accept the ones a later job would need; drop one-offs"),
+            accept=f"{job_cmd} lessons accept <ids|all>", drop=f"{job_cmd} lessons drop <ids>",
+            list=f"{job_cmd} lessons")
+    for x in issue_candidates(lessons):
+        add("lesson-issue", None, f"factory lesson {x['id']} seen in {len(x['sources'])} jobs: {x['text'][:200]}",
+            "yes: file it as a software-factory issue, so the factory's code does it",
+            show=f"{job_cmd} lessons issue {x['id']} --dry-run", yes=f"{job_cmd} lessons issue {x['id']}")
+    pending = [j["id"] for j in all_jobs() if j["stage"] in TERMINAL and not j.get("retro")]
+    if pending:
+        add("retro", None, f"{len(pending)} ended job(s) without a retro: {', '.join(pending[:6])}"
+            + (" …" if len(pending) > 6 else ""), "run the retro: clean jobs close by themselves",
+            run=f"{job_cmd} retro", skill=f"cd {REPO} && /software-factory retro")
+    return items
+
+
+def print_items(items):
+    if not items:
+        print(f"{REPO.name}: nothing waits on you")
+    for it in items:
+        ref = f"#{it['issue']} {it['job']}" if it["job"] else "-"
+        print(f"{it['service']} {it['kind']} {ref}: {it['need']}\n  recommend: {it['recommend']}")
+        for k, v in it["commands"].items():
+            print(f"  {k}: {v}")
+
+
+def pr_problems():
+    """Open PRs with a red check or a merge conflict ([], None) or ([], why) when gh can't tell."""
+    res = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
+                          "number,title,url,headRefName,mergeable,statusCheckRollup"],
+                         cwd=REPO, capture_output=True, text=True)
+    if res.returncode != 0:
+        return [], (res.stderr or res.stdout).strip()[-200:] or "gh pr list failed"
+    out = []
+    for p in json.loads(res.stdout or "[]"):
+        red = sorted({c.get("name") or c.get("context") or "?" for c in p.get("statusCheckRollup") or []
+                      if (c.get("conclusion") or c.get("state") or "").upper()
+                      in {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}})
+        conflict = p.get("mergeable") == "CONFLICTING"
+        if red or conflict:
+            jid = p["headRefName"].removeprefix("factory/") if p["headRefName"].startswith("factory/") else None
+            out.append({"number": p["number"], "title": p["title"], "url": p["url"], "red": red,
+                        "conflict": conflict, "job": jid,
+                        "command": (f"{BIN}/job next {jid} <sid>  (in /software-factory run: sync, gate, CI fix)"
+                                    if jid else f"gh pr view {p['number']} --web")})
+    return out, None
+
+
+def stuck_jobs():
+    """Unfinished jobs nobody drives: no live claim and no activity past activity_minutes."""
+    out = []
+    for j in all_jobs():
+        if j["stage"] in TERMINAL | WAITING or claim_holder(j):
+            continue
+        idle = last_activity_minutes(j)
+        if idle < ACTIVITY_MINUTES:
+            continue
+        dead = (j.get("claim") or {}).get("owner")
+        out.append({"job": j["id"], "issue": j["issue"], "stage": j["stage"], "idle_minutes": int(min(idle, 10 ** 6)),
+                    "claim": dead, "why": f"{j['stage']}, idle {int(min(idle, 10 ** 6))} min"
+                    + (f", claim of session {dead} lapsed" if dead else ", no session"),
+                    "command": f"cd {REPO} && /software-factory run {j['issue']}  (or {BIN}/job reject {j['id']})"})
+    return out
+
+
+def leftover_worktrees():
+    """Job worktrees still on disk although their job ended (or no job knows them)."""
+    jobs = {Path(j["worktree"]).name: j for j in all_jobs() if j.get("worktree")}
+    out = []
+    for wt in sorted((REPO / ".worktrees").iterdir()) if (REPO / ".worktrees").is_dir() else []:
+        j = jobs.get(wt.name)
+        if j and j["stage"] not in TERMINAL:
+            continue
+        out.append({"path": str(wt), "job": j["id"] if j else None, "stage": j["stage"] if j else None,
+                    "command": f"git -C {REPO} worktree remove --force {wt}"
+                               + (f" && git -C {REPO} branch -D {j['branch']}" if j else "")})
+    return out
+
+
+def recent_costs(hours=24):
+    """Jobs active in the last `hours` (ended then, or still open) with their recorded cost."""
+    out = []
+    for j in all_jobs():
+        if j["stage"] in TERMINAL and age_minutes(j.get("ended")) > hours * 60:
+            continue
+        if j["stage"] not in TERMINAL and age_minutes(j.get("started")) > hours * 60 \
+                and last_activity_minutes(j) > hours * 60:
+            continue
+        out.append({"job": j["id"], "issue": j["issue"], "stage": j["stage"], "round": j["round"],
+                    "cost_usd": round(j.get("cost_usd") or 0.0, 2), "time": elapsed(j)})
+    return sorted(out, key=lambda r: -r["cost_usd"])
+
+
+def stats_data():
+    """`job stats` as numbers, for the brief's trend per service."""
+    done = [j for j in all_jobs() if j["stage"] == "merged"]
+    sig = [(j, job_signals(j)) for j in done]
+
+    def group(g):
+        n = len(g)
+        return {"jobs": n, "first_pass": round(sum(clean(j, s) for j, s in g) / n, 2) if n else None,
+                "rounds": round(sum(s["rounds"] for _, s in g) / n, 2) if n else None,
+                "cost_per_job": round(sum(j["cost_usd"] for j, _ in g) / n, 2) if n else None}
+
+    half = len(sig) // 2
+    lens = {"gate": sum(s["gate_fail"] for _, s in sig), "local check": sum(s["verify_fail"] for _, s in sig)}
+    for _, s in sig:
+        for r, c in s["changes"].items():
+            lens[f"review-{r}"] = lens.get(f"review-{r}", 0) + c
+    return {"merged": len(done), "rejected": sum(j["stage"] == "rejected" for j in all_jobs()),
+            "all": group(sig), "earlier": group(sig[:half]) if len(sig) >= 10 else None,
+            "later": group(sig[half:]) if len(sig) >= 10 else None,
+            "sent_back_by": dict(sorted(lens.items(), key=lambda kv: -kv[1]))}
+
+
+def cmd_brief(no_github=False):
+    prs, pr_error = ([], "skipped") if no_github else pr_problems()
+    lessons = read_lessons()
+    print(json.dumps({
+        "repo": str(REPO), "service": REPO.name, "at": now(),
+        "stamp": (FACTORY / ".stamp").read_text().strip() if (FACTORY / ".stamp").exists() else None,
+        "waiting": waiting_items(), "stuck": stuck_jobs(), "prs": prs, "pr_error": pr_error,
+        "worktrees": leftover_worktrees(), "costs": recent_costs(), "stats": stats_data(),
+        "lesson_issues": [{"id": x["id"], "seen": len(x["sources"]), "text": x["text"],
+                           "show": f"{BIN}/job lessons issue {x['id']} --dry-run",
+                           "command": f"{BIN}/job lessons issue {x['id']}"} for x in issue_candidates(lessons)],
+    }, indent=1))
 
 
 # ---- Knowledge base: rag-service (optional) ----------------------------------------------
@@ -3434,9 +3753,16 @@ def main(argv):
         elif cmd == "retro" and len(args) == 1:
             cmd_retro(resolve(args[0]))
         elif cmd == "lessons":
-            cmd_lessons(args)
+            res = cmd_lessons(args)
+            if res and res[0] == "issue":
+                cmd_lesson_issue(res[1], res[2])
         elif cmd == "stats" and not args:
             cmd_stats()
+        elif cmd == "waiting" and args in ([], ["--json"]):
+            items = waiting_items()
+            print(json.dumps(items, indent=1)) if args else print_items(items)
+        elif cmd == "brief" and args in ([], ["--no-github"]):
+            cmd_brief(no_github=bool(args))
         elif cmd == "rag" and args:
             cmd_rag(args)
         else:
