@@ -53,6 +53,12 @@ block's folder (the root `pom.xml`, a shared module) changes them all.
 - the stack's infrastructure (`verify.infra`, what the blocks `depends_on`, what their
   configuration names) and its running services join the run's network under their aliases.
 
+A caller or callee the branch doesn't change runs the stack's own image when nothing that builds
+it differs between that image's revision and the branch (`REUSED:`); image builds hold the Docker
+host's lock, like the gate's Testcontainers builds. A stack container of a service the run also
+runs that consumes Kafka is stopped for the run (`TWIN:`, it shares the consumer groups) and
+started again by `down`/`gc`. `verify <job> logs stack:<service>` reads a stack container's log.
+
 So the services reach each other with their own configuration, as in production. The only
 rewrite: each changed service's database URLs (compose environment, `application*.yaml`,
 `.properties`, a Python `Settings` default) point at an empty database of its own,
@@ -72,6 +78,8 @@ Kafka topics, Redis keys and mail are shared with the stack.
 | `max_minutes` | 45 | `verify gc` stops runs older than this |
 | `auto_rebuild` | `true` | rebuild a stale `REQUIRES` service from its base |
 | `postgres`, `mongo` | `postgres`/`root` | superusers for the run's databases |
+| `reuse_stack_images` | `true` | unchanged callers/callees run the stack's image |
+| `stop_stack_twins` | `kafka` | `never`: leave the stack's Kafka-consuming twins running |
 
 `software-factory new … java` writes `infra: ["db", "auth"]` (MongoDB: `mongodb`, proxy:
 `auth`) and Keycloak; `… python` writes `infra: []` and `none`. Both templates carry a Dockerfile,

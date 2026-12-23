@@ -96,7 +96,9 @@ issue ─► intake ─► spec ─► build ─► gate ─► review ─► ve
                                             security        dev stacku    squash merge
 ```
 
-Najviše 3 runde. Ono što padne u zadnjoj rundi, ili što approver neće sam mergati (security,
+Prije gate-a fabrika sama mergea pomjereni base u branch (konflikt prvo ide builderu); runda
+koja mijenja samo dokumentaciju dobija lakši gate, a runda u kojoj review blokira samo zbog
+dokumentacije se ne broji. Najviše 3 takve runde. Ono što padne u zadnjoj rundi, ili što approver neće sam mergati (security,
 migracije koje nisu aditivne, novi plugini, CI izmjene, breaking API), čeka tebe kao
 `factory:needs-human` sa tačnim pitanjem na PR-u. Odgovoriš sa `/software-factory za #12: ...`
 ili ga odobriš (`/software-factory odobri #12`). Promjenu prava ili šeme koju issue izričito

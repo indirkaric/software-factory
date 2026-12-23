@@ -353,7 +353,7 @@ reference module at a real service, or delete the module once a real one exists.
 | Outbound clients | {', '.join('`' + c + '`' for c in args.calls) or 'none'} — base URIs in `application.yaml`, ids in `Constants`; each wrapper extends `client/BaseClient` |
 | Coverage gate | `{args.coverage}` instruction and line coverage (never below 0.80) |
 | Permissions | `permissions.txt` (the factory adds them to the development realm) |
-| CI | `.github/workflows/ci.yml`: `mvn verify` on every push and PR{" + Liquibase update/rollback test" if args.database == "postgres" else ""} |
+| CI | `.github/workflows/ci.yml`: `mvn verify` on pushes to main and on PRs{" + Liquibase update/rollback test" if args.database == "postgres" else ""} |
 | Local run | `development` repo: `dev-up`, then `mvn spring-boot:run` (see README.md) |
 
 Infrastructure comes from the software factory's {skeleton_name}

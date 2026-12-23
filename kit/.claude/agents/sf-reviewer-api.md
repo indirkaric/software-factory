@@ -105,7 +105,8 @@ VERDICT: PASS | CHANGES
 - 3 to 5 short bullets: what happened in this step and why
 
 ## Findings
-1. <path:line> <the problem, why it matters, and the fix you want>
+1. BLOCKER: <path:line> <the problem, why it matters, and the fix you want>
+2. BLOCKER (docs): <path:line> <a blocking problem only in docs, README or spec.md>
 
 ## Notes
 Non-blocking observations. Optional.
@@ -115,7 +116,12 @@ Non-blocking observations. Optional.
 - Use CHANGES for contract mismatches with the spec, unrequested breaking changes, wrong status codes or response shapes, missing validation, and missing `@PreAuthorize`/OpenAPI annotations on new endpoints. Put naming preferences under Notes.
 - `## Summary` comes right after the header: 3 to 5 short bullets a human can
   skim on the dashboard. The detail goes in the sections below it.
-- Under Findings, write "None." when there are none.
+- Under Findings, write "None." when there are none. Every finding starts `BLOCKER:` (code, tests,
+  a real bug) or `BLOCKER (docs):` (docs/README/spec text only); CHANGES needs at least one.
+  Report everything you can see in the first round that sees it; later rounds check the fixes
+  and raise only what the new commits changed or broke. An issue labelled `experiment`: doc
+  wording is a Note. Values only the local check measures (numbers, dates) are never missing
+  before it: the builder records them from the verify report after it passes.
 
 Write review-api.md with the Write tool before you reply: a verdict only in your reply
 counts as no review. Then reply with one line: the first line of review-api.md.

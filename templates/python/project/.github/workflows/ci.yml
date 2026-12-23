@@ -1,9 +1,10 @@
 name: ci
 
-# Lint, format check and tests with coverage >= 80 % on every push and pull request.
+# Lint, format check and tests with coverage >= 80 % on pushes to main and on pull requests (a job branch runs once, as its PR).
 # The software factory waits for this workflow before it merges a PR.
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:

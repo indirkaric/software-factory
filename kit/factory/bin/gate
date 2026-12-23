@@ -13,11 +13,19 @@ the gate copies that checks.md (with a `REUSED FROM round-<N> (<sha>)` line) and
 When the builder's Stop hook already ran checks.sh on the same commit, with a
 clean tree and the same checks.sh and config.json, the gate reuses that run
 instead of building again (never for --merge, which runs after syncing with the
-base branch). A reused run that was killed (exit 143/137) is never reused.
+base branch). A reused run that was killed (exit 143/137) is never reused. A hook
+still running (round-N/.hook-running) is waited for first, so one commit is never
+built twice; the builder's own finished background run (factory/bin/checks) is
+reused the same way.
+
+Light gate: when an earlier round passed on commit X with the same checks and every
+file changed since X (X an ancestor of HEAD) matches config.json `light_gate_paths`
+(default: docs, Markdown, load-test results), the gate passes at once with a
+`LIGHT FROM round-<N> (<sha>)` line; protected paths are still checked.
 
 A run that failed only because a container or Docker could not start (checklog.environment: no
-assertion, compile error or checkstyle violation failed) is run once more; only a second failure
-fails the gate, and checks.md's Cause says "environment" with the matched line.
+assertion, compile error or checkstyle violation failed) is run once more, and so is a failure on a commit
+whose builder run passed; only a second failure fails the gate, and checks.md's Cause says "environment" with the matched line.
 
 The gate runs the main checkout's factory/checks.sh inside the job's worktree,
 so a branch can't change the checks it is judged by. It also fails when the
@@ -27,6 +35,7 @@ branch modifies or deletes a file matching config.json `protected_paths`
 
 import fnmatch
 import json
+import os
 import subprocess
 import sys
 import time
@@ -77,6 +86,9 @@ def clean(worktree):
 
 
 HOOK_RUN = ".hook-checks.json"
+HOOK_RUNNING = ".hook-running"
+HOOK_WAIT_SECONDS = int(os.environ.get("FACTORY_HOOK_WAIT", "2700"))
+LIGHT_PATHS = CONFIG.get("light_gate_paths", ["*.md", "docs/*", "load-tests/results/*"])
 KILLED = {137, 143, -9, -15}  # SIGKILL / SIGTERM, from bash or as Python reports a killed child
 
 
@@ -89,6 +101,65 @@ def reused_run(round_dir, worktree, commit):
     if run.get("commit") == commit and run.get("checks") == checks_sha() and run.get("clean") and clean(worktree):
         return run
     return None
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def wait_for_hook(round_dir):
+    """The builder's Stop hook still runs checks.sh: wait for it, so the gate reuses its run
+    instead of queueing on the worktree's Maven lock and building the same commit again."""
+    marker = round_dir / HOOK_RUNNING
+    deadline = time.monotonic() + HOOK_WAIT_SECONDS
+    said = False
+    while time.monotonic() < deadline:
+        try:
+            pid = json.loads(marker.read_text())["pid"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if not alive(pid):
+            return
+        if not said:
+            print("gate: the builder's Stop hook is still running checks.sh; waiting for it", file=sys.stderr, flush=True)
+            said = True
+        time.sleep(2)
+
+
+def light_pass(job_id, rnd, worktree, commit):
+    """(round, its commit) when an earlier round passed on an ancestor of HEAD and everything
+    changed since only matches light_gate_paths (docs): no build needed. Else None."""
+    for n in range(rnd, 0, -1):  # this round too: a results commit after its local check
+        f = FACTORY / "jobs" / job_id / f"round-{n}" / "checks.md"
+        if not f.exists():
+            continue
+        head = dict(l.split(": ", 1) for l in f.read_text().split("\n\n", 1)[0].splitlines() if ": " in l)
+        old = head.get("COMMIT")
+        if old == commit:
+            continue
+        if head.get("GATE") != "PASS" or not old or head.get("CHECKS") != checks_sha():
+            continue
+        if subprocess.run(["git", "merge-base", "--is-ancestor", old, commit], cwd=worktree).returncode != 0:
+            continue
+        changed = [p for p in git(worktree, "diff", "--name-only", old, commit).splitlines() if p]
+        if changed and all(any(fnmatch.fnmatch(p, pat) for pat in LIGHT_PATHS) for p in changed):
+            return n, old
+        return None  # the newest earlier pass decides
+    return None
+
+
+def hook_passed(round_dir, commit):
+    try:
+        run = json.loads((round_dir / HOOK_RUN).read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return run.get("commit") == commit and run.get("code") == 0 and run.get("checks") == checks_sha()
 
 
 def earlier_pass(job_id, rnd, commit):
@@ -125,7 +196,22 @@ def gate(job_id, merge):
         print(f"GATE: PASS ({job_id} round {job['round']}, REUSED FROM round-{n}: same commit {commit[:7]})")
         sys.exit(0)
     protected = protected_changes(worktree)
+    light = None if merge or not clean(worktree) else light_pass(job_id, job["round"], worktree, commit)
+    if light and not protected:
+        n, old = light
+        (round_dir / "checks.md").write_text(
+            f"GATE: PASS\nCOMMIT: {commit}\nCHECKS: {checks_sha()}\nLIGHT FROM round-{n} ({old[:7]})\n\n"
+            f"## Summary\n- Only docs changed since round {n}'s passing commit {old[:7]} "
+            f"(light_gate_paths): no build\n- Protected paths: none changed\n- Commit {commit[:7]}\n")
+        print(f"GATE: PASS ({job_id} round {job['round']}, LIGHT FROM round-{n}: only docs changed since {old[:7]})")
+        sys.exit(0)
+    if not merge:
+        wait_for_hook(round_dir)
     reused = None if merge else reused_run(round_dir, worktree, commit)
+    if not reused and not merge:
+        done = checklog.finished(worktree, FACTORY)
+        if done:
+            reused = {**done, "commit": commit}
     notes = []
     if reused and reused["code"] in KILLED:
         notes.append(f"the builder's run on this commit was killed (exit {reused['code']}): not reused")
@@ -135,6 +221,8 @@ def gate(job_id, merge):
     else:
         code, log, seconds = run_checks(worktree)
     env = checklog.environment(log) if code != 0 else None
+    if code != 0 and not env and not reused and not merge and hook_passed(round_dir, commit):
+        env = "the builder's run on this commit passed"
     if env:
         notes.append(f"the {'reused ' if reused else ''}run failed on the environment ({env}): ran checks.sh again")
         reused = None
@@ -176,6 +264,17 @@ def hook():
     job = json.loads((FACTORY / "jobs" / job_id / "job.json").read_text())
     worktree = job["worktree"]
     commit = git(worktree, "rev-parse", "HEAD").strip()
+    marker = FACTORY / "jobs" / job_id / f"round-{job['round']}" / HOOK_RUNNING
+    if job["round"] >= 1:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"pid": os.getpid(), "commit": commit, "started": time.time()}))
+    try:
+        hook_checks(job_id, job, worktree, commit)
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def hook_checks(job_id, job, worktree, commit):
     done = checklog.finished(worktree, FACTORY)  # the builder's own background run, same state
     if done and done["code"] not in KILLED:
         code, log, seconds = done["code"], done["log"], done["seconds"]

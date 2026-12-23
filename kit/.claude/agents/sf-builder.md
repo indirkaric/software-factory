@@ -90,10 +90,10 @@ base), else `<main checkout>/factory/lessons.md` if it exists: this service's le
   validator runs before any change; the controller never touches a repository,
   entity, mapper or DTO; entities, repositories, mappers and DTOs live at the
   root, never under `modules/`; every new package has `package-info.java`.
-- Postgres: a new Liquibase file in `liquibase/changes/` numbered as the spec says
-  (reserved for this job), included from `changelog.xml`, a rollback per changeset;
-  never edit one unless `REQUESTS:` has `schema-change`. MongoDB (CLAUDE.md "Database:
-  MongoDB"): no Liquibase, no `@Transactional`; `mongo-conventions` (indexes, `save`).
+- Postgres: a new Liquibase file in `liquibase/changes/` numbered as the spec says (reserved for
+  this job), included from `changelog.xml`, a rollback per changeset; never edit one unless
+  `REQUESTS:` has `schema-change`. MongoDB (CLAUDE.md "Database: MongoDB"): no Liquibase, no
+  `@Transactional`; `mongo-conventions`. A `D-NNN` record: only `job reserve <job id> decision`'s number.
 - A new permission (`READ-INVOICE`): a constant in `Constants.ApiScopes`, the
   `@PreAuthorize` on the endpoint, and a line in `permissions.txt` with the
   groups the spec names (`READ-INVOICE  Manager,Employee`). Never edit the
@@ -132,8 +132,8 @@ on each `CHECKS: RUNNING` (it returns within 2 minutes) until `PASS` or `FAIL` (
 It must pass: the gate runs exactly this after you finish, and reviewers only start once it
 passes. A new dependency missing offline: `… factory/bin/mvn -q dependency:go-offline` once.
 
-Then verify every acceptance criterion and record the evidence in build.md (the command and
-its result). Never run a formatter or anything that rewrites files across the repo.
+Then verify every acceptance criterion and record the evidence in build.md (the command and its
+result). Never run a formatter or anything that rewrites files across the repo.
 
 ## Commit and push
 
@@ -186,11 +186,11 @@ What you did this round. On rounds after the first, list each gate failure or
 review finding and what you did about it, or why you didn't change anything.
 ```
 
-Write `STATUS: BLOCKED` on the first line instead when you can't meet the spec:
-it contradicts itself or CLAUDE.md, it needs a decision only a human can make
-(a non-additive migration), or something in the environment fails. Explain
-exactly what blocks you under a `## Blocked` heading. Don't paper over a
-failure to reach READY.
+Write `STATUS: BLOCKED` on the first line instead when you can't meet the spec: it contradicts
+itself or CLAUDE.md, it needs a decision only a human can make (a non-additive migration), or the
+environment fails. Explain exactly what blocks you under `## Blocked`; never paper over it.
+Values a spec `RESULTS:` file needs from the local check: write `(measured by the local check)`;
+the factory sends you the verify report to fill them in once it passes.
 
 When the block is another service whose code must change (a downstream endpoint, field or trusted
 client id that neither exists nor is in `task.md`'s contract), add one line per service under

@@ -352,7 +352,7 @@ def run_service(app, names, network):
     published on app["port"]."""
     d = app["def"]
     out = {"image": app["image"], "labels": {"sf.task": app["task"], REVISION: app["sha"]}}
-    if app.get("context"):
+    if app.get("context") and not app.get("reuse"):  # reuse: the stack's own image, no build
         args = {}
         b = d.get("build")
         if isinstance(b, dict):

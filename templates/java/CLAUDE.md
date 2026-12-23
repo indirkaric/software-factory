@@ -72,7 +72,7 @@ endpoint, a response, an error code or an accepted caller changes.
   A missing call is a review blocker.
 - **Nothing proxied is `final`**: controller methods (`@PreAuthorize`) and `@Transactional`
   classes are CGLIB-proxied; `final` breaks them on live traffic only.
-- **Tests ship with the change**, one test class per class with logic; `mvn verify` (also in GitHub Actions on every push) runs them plus the JaCoCo gate
+- **Tests ship with the change**, one test class per class with logic; `mvn verify` (also in GitHub Actions on pushes to main and on PRs) runs them plus the JaCoCo gate
   (`{{coverage}}` instruction coverage) and checkstyle.
 - **Checkstyle** (`src/main/resources/checkstyle/`, from identity — the stricter one): Javadoc
   on public members, `Designed for extension.` in the Javadoc of overridable public methods,

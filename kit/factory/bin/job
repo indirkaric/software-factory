@@ -48,6 +48,10 @@ Usage:
                                  (before every intake spawn)
   job reserve <job> changeset [<module>]   the job's Liquibase changeset number (reserved once,
                                  never shared); in a multi-module repo, per module
+  job reserve <job> decision     the job's decision-record number (`D-NNN` in config.json
+                                 `decisions_file`, default docs/decisions.md), reserved once
+  job decide <job> <k> yes|no    the user's answer to spec.md's k-th `DECIDE:` question (asked
+                                 before the build); no = the job goes to a human
   job retry <job>                needs-human → verify, when the local check was skipped (VERIFY: SKIP)
                                  and `verify preflight <job>` passes now; same round, no rebuild
   job reverify <job>             the environment was fixed after a SKIP: the task's jobs (in verify,
@@ -61,7 +65,8 @@ Usage:
   job retro                      ended jobs without a retro: closes the clean ones (one round, nothing
                                  sent back, no human), prints `RETRO <job>` for each that needs sf-retro
   job retro <job>                after sf-retro: files retro.md's lessons in lessons.json as proposed
-  job lessons [accept|drop <L1 …>|all]
+  job lessons [accept|drop <L1 …>|all] | done <L1 …> <ref>
+                                 (done: the factory's code does it now; retired from agents and RAG)
                                  list the lessons, or accept/drop them; accepted service lessons go to
                                  factory/lessons.md (the agents read it), factory ones to backlog.md;
                                  every accepted (or dropped) lesson is upserted into rag-service too
@@ -111,6 +116,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -418,12 +424,20 @@ def comment(kind, number, body):
 
 
 def label(kind, number, add=None, remove=None):
-    args = [kind, "edit", str(number)]
+    """Labels through REST: `gh pr|issue edit` queries Projects (classic), which GitHub retired,
+    and fails. A pull request is an issue for the labels API."""
     if add:
-        args += ["--add-label", add]
-    if remove:
-        args += ["--remove-label", remove]
-    gh(*args)
+        gh("api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/labels",
+           *[a for name in add.split(",") if name for a in ("-f", f"labels[]={name}")])
+    for name in (remove or "").split(","):
+        if name:  # 404 when the issue doesn't carry it: nothing to remove
+            gh("api", "-X", "DELETE", f"repos/{{owner}}/{{repo}}/issues/{number}/labels/"
+               + urllib.parse.quote(name, safe=""), check=False)
+
+
+def pr_body(number, body):
+    """Replace a PR's body through REST (not `gh pr edit`, see label())."""
+    gh("api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{number}", "-f", f"body={body}")
 
 
 # ---- Cost from Claude Code transcripts -------------------------------------
@@ -539,12 +553,62 @@ def sync(job):
             for r in reviewers(job):
                 line = first_line(rd / f"review-{r}.md")
                 m = re.fullmatch(r"VERDICT:\s*(PASS|CHANGES)", line or "")
-                job["reviews"][r] = m.group(1) if m else ("pending" if line is None else "invalid")
+                v = m.group(1) if m else ("pending" if line is None else "invalid")
+                b = review_blockers(rd / f"review-{r}.md") if v == "CHANGES" else None
+                if b is not None and not any(b):
+                    v = "PASS"  # CHANGES with no BLOCKER finding: notes only, they never send a job back
+                job["reviews"][r] = v
     job["cost_usd"] = cost_usd(job)
     return job
 
 
 # ---- Transitions -----------------------------------------------------------
+
+
+def light_rounds(job):
+    """Rounds whose gate was light (only docs changed): they don't count toward round_limit."""
+    d = job_dir(job["id"])
+    return sum(1 for n in range(1, job["round"] + 1)
+               if "LIGHT FROM" in ((d / f"round-{n}" / "checks.md").read_text()
+                                   if (d / f"round-{n}" / "checks.md").exists() else ""))
+
+
+BLOCKER = re.compile(r"^\s*(?:\d+\.|[-*])\s*\**BLOCKER(\s*\(docs\))?\**\s*:", re.M)
+
+
+def review_blockers(path):
+    """(code blockers, docs blockers) of a review file in the BLOCKER format; None for an older
+    review without BLOCKER tags."""
+    text = path.read_text() if path.exists() else ""
+    tags = BLOCKER.findall(section(path, "Findings") or "") if path.exists() else []
+    if not tags and "BLOCKER" not in text:
+        return None
+    return sum(1 for t in tags if not t), sum(1 for t in tags if t)
+
+
+def docs_only_changes(job):
+    """Every CHANGES review of this round blocks only on docs (`BLOCKER (docs):`)."""
+    rd = round_dir(job)
+    found = False
+    for r, v in job["reviews"].items():
+        if v != "CHANGES":
+            continue
+        b = review_blockers(rd / f"review-{r}.md")
+        if b is None or b[0]:
+            return False
+        found = True
+    return found
+
+
+def last_round(job, docs_only=False):
+    """Is this round the last one? round_limit counts rounds that changed code: a light (docs-only)
+    round adds one, and a round whose only blockers are docs gets one more round, up to
+    round_limit + max_rounds in all."""
+    if job["round"] >= job["round_limit"] + CONFIG["max_rounds"]:
+        return True
+    if job["round"] < job["round_limit"] + light_rounds(job):
+        return False
+    return not docs_only
 
 
 def require(cond, msg):
@@ -743,6 +807,19 @@ def skips(repo, j):
     return n - (j.get("skips_seen") or {}).get(str(j["round"]), 0)
 
 
+def fault_names(svc, repo, fault):
+    """Does a verify report's FAULT set blame this service? Its name, or (a multi-module repo is
+    one factory service) one of its Maven modules, by folder or last path part, `_` = `-`."""
+    norm = {f.strip().lower().replace("_", "-") for f in fault}
+    if svc.lower().replace("_", "-") in norm:
+        return True
+    try:
+        mods = modules.modules(Path(repo))
+    except Exception:  # noqa: BLE001 - an unreadable pom never blocks the verdict
+        mods = []
+    return any(m.lower() in norm or m.rsplit("/", 1)[-1].lower() in norm for m in mods)
+
+
 def cmd_task_result(job):
     tdir = task_of(job)
     runf = tdir / "verify-run.json"
@@ -773,6 +850,14 @@ def cmd_task_result(job):
     text = report.read_text()
     body = text.split("\n\n", 1)[1] if "\n\n" in text else ""
     members = task_members(job)
+    at_fault = {svc: fault_names(svc, repo, fault) for svc, repo, _ in members}
+    if verdict == "FAIL" and fault and not any(at_fault.values()):
+        # FAULT names nothing of the task (another service, a typo): a FAIL never loops in verify.
+        print(f"FAULT: {', '.join(sorted(fault))} names no service of the task; the task goes to a human")
+        for svc, _, j in members:
+            if j["stage"] == "verify":
+                j["force_human"] = True
+        at_fault = {svc: True for svc in at_fault}
     refused = False
     for fh in _locks.values():  # each job's own script advances it below
         fh.close()
@@ -790,7 +875,7 @@ def cmd_task_result(job):
         attempt = report if report.parent == rd else rd / f"verify-attempt-{len(list(rd.glob('verify-attempt-*.md'))) + 1}.md"
         attempt.write_text(head + body)
         (rd / "verify.md").write_text(head + body)  # always the latest attempt
-        if verdict == "FAIL" and fault and svc not in fault:
+        if verdict == "FAIL" and fault and not at_fault[svc]:
             print(f"{svc} {j['id']}: not at fault; stays in verify until the task is checked again")
             continue
         if verdict == "SKIP":
@@ -801,7 +886,8 @@ def cmd_task_result(job):
                 continue
             target = "needs-human"
         else:
-            target = {"PASS": "approve"}.get(verdict, "build" if j["round"] < j["round_limit"] else "needs-human")
+            target = {"PASS": "approve"}.get(verdict, "build" if j["round"] < j["round_limit"]
+                                             and not j.get("force_human") else "needs-human")
         res = subprocess.run([str(Path(repo) / "factory/bin/job"), "advance", j["id"], target],
                              cwd=repo, capture_output=True, text=True)
         print(f"{svc} {j['id']}: {target}" if res.returncode == 0
@@ -867,7 +953,9 @@ def scenarios(spec):
             kind = re.match(r"\[([\w-]+)\]\s*", rest)
             maps = re.search(r"(?:→|->)\s*(.*)$", rest)
             acs = [int(n) for n in re.findall(r"\d+", maps.group(1))] if maps and "AC" in maps.group(1) else []
-            cur = rows[k] = {"kind": kind.group(1).lower() if kind else "", "acs": acs, "shortcut": None,
+            inline = re.search(r"`?SHORTCUT:\s*([^`]+)`?", rest)
+            cur = rows[k] = {"kind": kind.group(1).lower() if kind else "", "acs": acs,
+                             "shortcut": inline.group(1).strip() if inline and inline.group(1).strip() else None,
                              "title": rest[kind.end() if kind else 0:maps.start() if maps else None].strip()}
             if cur["kind"] not in SCENARIO_KINDS:
                 problems.append(f"S{k} has no kind: `S{k}. [<{'|'.join(SCENARIO_KINDS)}>] …`")
@@ -881,8 +969,9 @@ def scenarios(spec):
                 continue
             for n in re.findall(r"\d+", got.group(1)):
                 exempt[int(n)] = got.group(2).strip()
-        elif cur is not None and re.match(r"^\W*SHORTCUT:", line):
-            cur["shortcut"] = re.sub(r"^\W*SHORTCUT:\s*", "", line).strip()
+        elif cur is not None and re.search(r"\bSHORTCUT:", line):
+            # its own line, or inside a Trigger sentence: `… is a SHORTCUT: \`SHORTCUT: <why>\``
+            cur["shortcut"] = re.split(r"SHORTCUT:\s*", line)[-1].strip(" `.")
             if not cur["shortcut"]:
                 problems.append(f"S{k} has a SHORTCUT without the reason no real trigger exists")
     return {"rows": rows, "exempt": exempt, "problems": problems}
@@ -1355,7 +1444,7 @@ def advance(job, stage, how=None):
             reuse_reviews(job, h["COMMIT"])
         else:
             require(h.get("GATE") == "FAIL", "the gate passed")
-            last = job["round"] >= job["round_limit"]
+            last = last_round(job)
             require(last == (stage == "needs-human"),
                     f"round {job['round']} of {job['round_limit']}: go to {'needs-human' if last else 'build'}")
             if last:
@@ -1374,7 +1463,7 @@ def advance(job, stage, how=None):
             require(not changes, f"reviews want CHANGES: {', '.join(changes)}")
         else:
             require(changes, "every review passed")
-            last = job["round"] >= job["round_limit"]
+            last = last_round(job, docs_only_changes(job))
             require(last == (stage == "needs-human"),
                     f"round {job['round']} of {job['round_limit']}: go to {'needs-human' if last else 'build'}")
             if last:
@@ -1504,11 +1593,43 @@ def changeset_numbers(tree_files):
     return [m.group(1) for f in tree_files if (m := re.match(r"(\d+)-", Path(f).name))]
 
 
+DECISION = re.compile(r"^#+\s*D-(\d+)\b", re.M)
+
+
+def reserve_decision(job):
+    """The next free `D-NNN` for this job: above every number on origin/<base>, in other open
+    jobs' worktrees and reservations. Parallel jobs never write the same decision number."""
+    if job.get("decision"):
+        print(job["decision"])
+        return
+    rel = CONFIG.get("decisions_file", "docs/decisions.md")
+    with open(JOBS / ".reserve.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        run(["git", "fetch", "origin", BASE], retry=True)
+        base = run(["git", "show", f"origin/{BASE}:{rel}"], check=False).stdout
+        taken = [n for n in DECISION.findall(base)]
+        for j in all_jobs():
+            if j["id"] == job["id"] or j["stage"] in TERMINAL:
+                continue
+            if j.get("decision"):
+                taken.append(j["decision"].split("-", 1)[1])
+            f = Path(j["worktree"]) / rel
+            if f.is_file():
+                taken += DECISION.findall(f.read_text(errors="replace"))
+        width = max((len(n) for n in taken), default=3)
+        job["decision"] = f"D-{max((int(n) for n in taken), default=0) + 1:0{width}d}"
+        save(job)
+    print(job["decision"])
+
+
 def cmd_reserve(job, what, module=None):
     """Reserve the next Liquibase changeset number for this job, so parallel jobs never pick
     the same one. The same job gets the same number every time. In a multi-module repo each
     module numbers its own changesets: name the module (a folder its pom.xml lists)."""
-    require(what == "changeset", "reserve what? only `changeset`")
+    if what == "decision":
+        require(module is None, "usage: job reserve <job> decision")
+        return reserve_decision(job)
+    require(what == "changeset", "reserve what? `changeset` or `decision`")
     mods = modules.modules(REPO)
     rel = CONFIG.get("changeset_dir", "src/main/resources/liquibase/changes")
     if module is None:
@@ -1990,7 +2111,7 @@ def add_behaviour_change(job):
     body = gh_json("pr", "view", str(job["pr"]), "--json", "body")["body"] or ""
     if "## Behaviour change" in body:
         return
-    gh("pr", "edit", str(job["pr"]), "--body", f"{body.rstrip()}\n\n## Behaviour change\n\n{text}\n")
+    pr_body(job["pr"], f"{body.rstrip()}\n\n## Behaviour change\n\n{text}\n")
 
 
 def wait_for_ci(job):
@@ -2146,7 +2267,9 @@ def job_signals(job):
         "rounds": len(rounds),
         "gate_fail": sum(header(p).get("GATE") == "FAIL" for p in d.glob("round-*/checks.md")),
         "changes": lens,
-        "verify_fail": sum("FAIL" in (first_line(p) or "") for p in d.glob("round-*/verify.md")),
+        "verify_fail": sum(any((first_line(p) or "").startswith("VERIFY: FAIL") for p in r.glob("verify-attempt-*.md"))
+                           or (first_line(r / "verify.md") or "").startswith("VERIFY: FAIL")
+                           for r in d.glob("round-*") if r.is_dir()),
         "verify_skip": len(list(d.glob("round-*/verify-skipped-*.md"))),
         "feedback": len(list(d.glob("feedback-*.md"))),
         # job.json `escalation` names decision.md on an APPROVE too: read the files instead
@@ -2235,7 +2358,8 @@ def cmd_retro(job):
                 x = by_id.get(entry[1])
                 if x and job["id"] not in x["sources"]:
                     x["sources"].append(job["id"])
-                    seen.append(x["id"])
+                    seen.append(x["id"] + (f" (marked done by {x.get('fixed_by')}: the fix didn't hold, "
+                                            "check it)" if x["status"] == "done" else ""))
                 continue
             _, kind, text = entry
             key = re.sub(r"\W+", " ", text.lower()).strip()
@@ -2257,6 +2381,9 @@ def cmd_lessons(args):
     """List lessons, or accept/drop them (ids, or `all` for every proposed one)."""
     with lessons_lock() as items:
         if not args:
+            done = [x for x in items if x["status"] == "done"]
+            if done:
+                print(f"DONE ({len(done)}): " + ", ".join(f"{x['id']} ({x.get('fixed_by', '?')})" for x in done))
             for status in ("proposed", "accepted"):
                 rows = [x for x in items if x["status"] == status]
                 print(f"{status.upper()} ({len(rows)})")
@@ -2264,7 +2391,23 @@ def cmd_lessons(args):
                     print(f"  {x['id']:<4} {x['kind']:<7} x{len(x['sources'])}  {x['text']}")
             return
         action, ids = args[0], args[1:]
-        require(action in {"accept", "drop"} and ids, "lessons [accept|drop <L1 L2 …>|all]")
+        if action == "done":
+            # A lesson the factory's code now does: retired from the agents and RAG, kept on record.
+            require(len(ids) >= 2, "lessons done <L1 L2 …> <commit|PR|issue that fixed them>")
+            ref, ids = ids[-1], ids[:-1]
+            pick = [x for x in items if x["id"] in ids]
+            missing = set(ids) - {x["id"] for x in pick}
+            require(not missing, f"no lesson {', '.join(sorted(missing))}")
+            for x in pick:
+                x["status"], x["fixed_by"] = "done", ref
+            save_lessons(items)
+            pushed = rag_push([x for x in pick if "rag_synced" in x])
+            if pushed:
+                save_lessons(items)
+            print(f"done {', '.join(x['id'] for x in pick)} (fixed by {ref})")
+            rag_report(pushed)
+            return
+        require(action in {"accept", "drop"} and ids, "lessons [accept|drop <L1 L2 …>|all] | done <L…> <ref>")
         pick = ([x for x in items if x["status"] == "proposed"] if ids == ["all"]
                 else [x for x in items if x["id"] in ids])
         missing = set(ids) - {x["id"] for x in pick} - {"all"}
@@ -2761,6 +2904,30 @@ def step_intake(out, job, owner):
     spawn(out, job, "sf-intake", prompt_header(job))
 
 
+def decide_lines(spec):
+    """spec.md's `DECIDE: <question>` lines: product decisions the build depends on (a numeric
+    criterion it may miss, a criterion the spec relaxes), asked before the build."""
+    return [q.strip() for q in re.findall(r"^\W*DECIDE:\s*(.+)$", spec.read_text(), re.M)] if spec.exists() else []
+
+
+def cmd_decide(job, k, answer):
+    require(answer in {"yes", "no"}, "answer yes or no")
+    qs = decide_lines(job_dir(job["id"]) / "spec.md")
+    require(k.isdigit() and 1 <= int(k) <= len(qs), f"spec.md has {len(qs)} DECIDE question(s)")
+    q = qs[int(k) - 1]
+    with open(job_dir(job["id"]) / "decisions-human.md", "a") as fh:
+        fh.write(f"- DECIDE {k}: {q}\n  Answer from @{operator()}: {answer}\n")
+    job.setdefault("decided", {})[k] = answer
+    if answer == "no":
+        save(job)
+        stuck(job, f"The user said no before the build: {q}")
+        save(job)
+        print(f"{job['id']}: needs-human")
+        return
+    save(job)
+    print(f"{job['id']}: DECIDE {k} = yes (decisions-human.md)")
+
+
 def step_spec(out, job, owner):
     d = job_dir(job["id"])
     spec = d / "spec.md"
@@ -2775,6 +2942,13 @@ def step_spec(out, job, owner):
             job["dispatch"]["spec"]["redo"] = redo
         spawn(out, job, "sf-spec-writer", prompt_header(job) + (f" Your spec.md was refused: {redo} Fix spec.md, "
               "then reply." if redo else ""), model=agent_model(job, "spec-writer"))
+        return
+    open_qs = [(i, q) for i, q in enumerate(decide_lines(spec), start=1) if str(i) not in (job.get("decided") or {})]
+    if open_qs:
+        for i, q in open_qs:
+            out.add("ASK", f"#{job['issue']} ({job['id']}), before the build: {q}")
+            out.add("YES", f"{BIN}/job decide {job['id']} {i} yes")
+            out.add("NO", f"{BIN}/job decide {job['id']} {i} no")
         return
     others = other_services(spec) or []
     members = {svc for svc, _, _ in task_members(job)}
@@ -2876,9 +3050,45 @@ def step_build(out, job, owner):
                                             if tries > 1 else ""))
 
 
+def sync_with_base(job):
+    """Before the gate and the reviews: bring origin/<base> into the job branch, so a conflict
+    shows now and not in round 4's review or at `gh pr merge`. Behind and clean: `job` merges it
+    (a merge commit, pushed normally: never a force-push). A conflict: the merge is undone and
+    the conflicting files are returned for the builder; [] when the branch is up to date."""
+    if CONFIG.get("sync_before_gate", True) is False:
+        return []
+    git(job, "fetch", "-q", "origin", BASE, check=False)
+    if git(job, "merge-base", "--is-ancestor", f"origin/{BASE}", "HEAD", check=False).returncode == 0:
+        return []
+    if git(job, "status", "--porcelain").stdout.strip():
+        return []  # the builder left changes: the gate's own check refuses that
+    res = git(job, "merge", "--no-edit", "-q", "-m", f"Merge origin/{BASE} into {job['branch']} (factory sync)",
+              f"origin/{BASE}", check=False)
+    if res.returncode == 0:
+        git(job, "push", "-q", "origin", f"HEAD:{job['branch']}")
+        print(f"#{job['issue']} {job['id']}: merged origin/{BASE} into the branch before the gate")
+        return []
+    files = [f for f in git(job, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split() if f]
+    git(job, "merge", "--abort", check=False)
+    return files or ["(see `git merge origin/" + BASE + "`)"]
+
+
 def step_gate(out, job, owner):
     checks = round_dir(job) / "checks.md"
     key = f"gate:{job['round']}"
+    conflicts = sync_with_base(job) if not checks.exists() else []
+    if conflicts:
+        skey = f"sync:{job['round']}"
+        rec = sent(job, skey)
+        if rec and rec["tries"] >= BUILDER_TRIES:
+            return stuck(job, f"The branch still conflicts with origin/{BASE} in {', '.join(conflicts)}.")
+        dispatch(job, skey)
+        builder(out, job, f"{prompt_header(job)} Build round {job['round']}. origin/{BASE} moved and conflicts with "
+                          f"your branch in: {', '.join(conflicts)}. Run `git merge origin/{BASE}` in the worktree, "
+                          "resolve each conflict keeping both sides' intent (a decision or changeset number taken "
+                          "on the base: use the one `job reserve` gives you), run the checks, commit the merge, push "
+                          "(never force), update build.md, reply. This does not count as a review round.")
+        return
     head = git(job, "rev-parse", "HEAD").stdout.strip()
     if checks.exists() and header(checks).get("COMMIT") == head:
         gate = header(checks).get("GATE")
@@ -2886,8 +3096,7 @@ def step_gate(out, job, owner):
         if gate == "PASS":
             advance(job, "review")
             return AGAIN
-        last = job["round"] >= job["round_limit"]
-        advance(job, "needs-human" if last else "build")
+        advance(job, "needs-human" if last_round(job) else "build")
         return AGAIN
     rec = sent(job, key)
     if rec and rec["tries"] >= MAX_TRIES:
@@ -2905,7 +3114,7 @@ def step_review(out, job, owner):
         if not changes:
             advance(job, "verify")
         else:
-            advance(job, "needs-human" if job["round"] >= job["round_limit"] else "build")
+            advance(job, "needs-human" if last_round(job, docs_only_changes(job)) else "build")
         return AGAIN
     for r in todo:
         key = f"review:{job['round']}:{r}"
@@ -2994,11 +3203,46 @@ def step_verify(out, job, owner, state):
     spawn(out, job, "sf-verifier", f"{prompt_header(job)} Verify round {job['round']}.")
 
 
+def results_step(out, job, head):
+    """After the local check passed: spec.md's `RESULTS: <file>` lines name where measured values
+    (an experiment's numbers, a load test's) go. The builder copies them from the verify report
+    into those files in one docs commit, the gate checks it (light: docs only), then the approver
+    runs. None when there is nothing (left) to do; else the step's actions are out."""
+    spec = job_dir(job["id"]) / "spec.md"
+    files = re.findall(r"^\W*RESULTS:\s*`?([^`\s]+)`?", spec.read_text(), re.M) if spec.exists() else []
+    if not files or job.get("results_round") == job["round"]:
+        return None
+    key = f"results:{job['round']}"
+    rec = sent(job, key)
+    if not rec:
+        dispatch(job, key)
+        builder(out, job, f"{prompt_header(job)} Results, round {job['round']}: the local check passed. Copy the "
+                          f"measured values from round-{job['round']}/verify.md (its Proof and Measurements) into "
+                          f"{', '.join(files)} exactly as measured, with the run's date; change nothing else (no "
+                          "code, no tests). Commit, push, add a line to build.md's Log, reply.")
+        return True
+    checks = round_dir(job) / "checks.md"
+    if checks.exists() and header(checks).get("COMMIT") == head:
+        if header(checks).get("GATE") != "PASS":
+            return stuck(job, f"The gate failed on the results commit {head[:7]}: see round-{job['round']}/checks.md.")
+        job["results_round"] = job["round"]
+        return None
+    gkey = f"results-gate:{job['round']}"
+    grec = sent(job, gkey)
+    if grec and grec["tries"] >= MAX_TRIES:
+        return stuck(job, f"The gate wrote no checks.md for the results commit {head[:7]} (twice).")
+    dispatch(job, gkey)
+    out.add("RUN", f"{BIN}/gate {job['id']}")
+    return True
+
+
 def step_approve(out, job, owner, state):
     d = job_dir(job["id"])
     key = f"approve:{job['round']}"
     rec = sent(job, key)
     head = git(job, "rev-parse", "HEAD").stdout.strip()
+    if results_step(out, job, head) is not None:
+        return
     if job.get("approved") != head:
         if fresh(d / "decision.md", rec):
             line = first_line(d / "decision.md")
@@ -3068,6 +3312,14 @@ def cmd_next(job, owner):
                 esc = job_dir(job["id"]) / job.get("escalation", "decision.md")
                 why = " ".join((esc.read_text().split("\n", 1)[1:] or [""])[0].split())[:300] if esc.exists() else ""
             out.add("DONE", f"#{job['issue']} {job['id']}: {stage}" + (f": {why}" if why else ""))
+            if stage == "needs-human" and job.get("pr") and not verify_skipped(job):
+                # Ask now, not in the run's end report: the other jobs keep running meanwhile.
+                out.add("ASK", f"#{job['issue']} ({job['id']}) needs you: {why or 'see ' + job.get('escalation', 'decision.md')}"
+                               " Merge it as it is? (no: one more round on the open findings; or answer "
+                               "with your own feedback, or `reject`)")
+                out.add("YES", f"echo 'Approved as is from the factory question.' | {BIN}/job approve {job['id']}")
+                out.add("NO", f"echo 'Address the open findings of round {job['round']} "
+                              f"(reviews, checks, verify, decision.md) and nothing else.' | {BIN}/job feedback {job['id']}")
             save(job)
             break
         step = {"intake": step_intake, "spec": step_spec, "build": step_build, "gate": step_gate,
@@ -3161,6 +3413,8 @@ def main(argv):
             cmd_reserve(resolve(args[0]), *args[1:])
         elif cmd == "retry" and len(args) == 1:
             cmd_retry(resolve(args[0]))
+        elif cmd == "decide" and len(args) == 3:
+            cmd_decide(resolve(args[0]), args[1], args[2])
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:

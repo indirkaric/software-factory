@@ -9,7 +9,7 @@ what came from where and what was deliberately changed. Read it only when changi
 | `pom.xml` | identity | Dropped batch, zxing, aws-rds, json-patch, snakeyaml (jpamodelgen came back for the reference module). JPA/Liquibase sit between `@persistence` markers. JaCoCo excludes only wiring and data holders. |
 | checkstyle | identity (stricter than artifact: 60-line methods, `InnerAssignment`, `Designed for extension.`) | — |
 | `Dockerfile` | identity (slim alpine, non-root) | artifact's installs Chrome and mount-s3, so it was not used |
-| `.github/workflows/ci.yml` | new | `mvn verify` on every push/PR; persistence adds `liquibase:updateTestingRollback` on an empty Postgres |
+| `.github/workflows/ci.yml` | new | `mvn verify` on pushes to main and on PRs; persistence adds `liquibase:updateTestingRollback` on an empty Postgres |
 | security filters | artifact | Not `@Component` (artifact registers them both as beans and in the chain, so Boot runs each twice). `UserIdFilter` gets `IScopeContext` injected instead of a static lookup. A malformed header is ignored, not a 500. Unknown client → no authorities (identity grants defaults). The client-id allowlist is a `Set`, not an if-chain. |
 | `ScopeContext` | artifact | Plain `ThreadLocal` for the user id (artifact's `InheritableThreadLocal` leaks into pooled threads), plus `clearRequestUserId()` |
 | `WebClientConfig` | artifact (timeouts, retry, buffer) | `correlation-id`/`user-id` added per request. Artifact uses `.defaultHeaders`, which freezes the value at startup. |
