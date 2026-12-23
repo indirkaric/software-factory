@@ -61,6 +61,12 @@ elif kind == "issue" and verb == "view":
     out(state.get("issues", {}).get(args[2], state["issue"]))
 elif kind == "pr" and verb == "view":
     out({k: pr.get(k) for k in opt("--json", "").split(",")})
+elif kind == "pr" and verb == "list" and "pr_list" in state:
+    out(state["pr_list"])
+elif kind == "issue" and verb == "create":
+    out("https://github.test/factory/issues/" + str(len(state.setdefault("created", [])) + 90))
+    state["created"].append({"repo": opt("-R"), "title": opt("--title"), "body": opt("--body")})
+    save()
 elif kind == "pr" and verb == "list":
     want = opt("--state", "open").upper()
     out([{"number": pr["number"], "url": pr["url"]}] if pr.get("state") == want else [])

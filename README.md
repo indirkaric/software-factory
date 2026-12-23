@@ -71,6 +71,7 @@ is never written to, so `update` always fast-forwards. Linux or WSL (macOS: unte
 /software-factory retro                 learn from ended jobs (also after every run)
 /software-factory lessons               accept or drop the proposed lessons
 /software-factory stats                 first-pass rate, rounds, who sends jobs back, trend
+/software-factory waiting               everything that waits on you, in every service; answer here
 ```
 
 **Reference project** (optional): a local project where the work is already done, which every
@@ -137,6 +138,23 @@ service from its branch, wires them to each other, also boots the services that 
 every GET endpoint. A failure goes back only to the service at fault. Merges follow the task
 order: the called service first, the caller last.
 
+## Across services: waiting and the brief
+
+`software-factory waiting` lists, for every repo with a `factory/` (the projects dir, `config.json`
+`services`, the development repo's `platform.md`, `~/.cache/software-factory/repos/`, every repo
+`attach` saw), what waits on you: `needs-human` (with the escalation's reason), `needs-info`,
+`DECIDE` questions, skipped local checks, proposed lessons, pending retros. Each item has the
+factory's recommendation and the exact commands; `/software-factory waiting` asks them and runs
+your answer in the right repo. `software-factory brief` adds stuck jobs, PRs with red CI or
+conflicts, leftover worktrees and `sfv-*` containers, the trend per service, the last day's three
+most expensive jobs, and writes `~/.cache/software-factory/brief/latest.html` (+ `.json`). The
+factory schedules nothing: run it daily from cron (`0 8 * * 1-5 ~/.local/bin/software-factory brief`)
+or a Claude desktop scheduled task. Merging stays automatic; these only read.
+
+A factory lesson seen in 3+ jobs (not `done`) is proposed as a software-factory issue (lesson,
+jobs with evidence, suggested change): `job lessons issue <id> --dry-run` shows it, and on your
+yes in `/software-factory lessons` it is filed and the lesson records the issue URL.
+
 ## Knowledge base (optional)
 
 With rag-service running (`docker compose --profile dev up -d` in its repo), accepted
@@ -159,8 +177,8 @@ stops it again. A foreign program on an infra port is never killed: move the sta
 ## Repository layout
 
 ```
-software-factory          the command: setup, update, new, doctor, attach
-setup.sh new-service.sh   what it runs; lib/attach.sh, lib/doctor.sh
+software-factory          the command: setup, update, new, doctor, attach, waiting, brief
+setup.sh new-service.sh   what it runs; lib/attach.sh, lib/doctor.sh, lib/fleet.py (waiting, brief)
 kit/.claude/              /software-factory skills and sf-* agents (installed into ~/.claude)
 kit/factory/              runtime copied into a service: bin/job gate route verify, checks.sh, config.json, dashboard
 kit/hooks/gate-hook       the builder's Stop hook

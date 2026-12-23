@@ -1,7 +1,7 @@
 ---
 name: software-factory
-description: Run the backend software factory (Java/Spring Boot or Python/FastAPI) on the GitHub issues of the service in this folder (one pull request per issue, merged when approved and green), or create a new service or development repo from the factory's templates. Use when the user types /software-factory run, /software-factory run <n>, /software-factory issues, /software-factory new <name> java|python|dev [proxy], /software-factory context, /software-factory retro, /software-factory lessons, /software-factory stats, or /software-factory followed by anything else (a question, feedback on a job, a new feature).
-argument-hint: "run | run <n> [<n>...] [--ref <path>] | issues | new <name> java [proxy] [--db postgres|mongo] [--ref <path>] | new <name> python [--ref <path>] | new <name> dev | context | retro | lessons | stats | <question, feedback or feature>"
+description: Run the backend software factory (Java/Spring Boot or Python/FastAPI) on the GitHub issues of the service in this folder (one pull request per issue, merged when approved and green), or create a new service or development repo from the factory's templates. Use when the user types /software-factory run, /software-factory run <n>, /software-factory issues, /software-factory new <name> java|python|dev [proxy], /software-factory context, /software-factory retro, /software-factory lessons, /software-factory stats, /software-factory waiting, or /software-factory followed by anything else (a question, feedback on a job, a new feature).
+argument-hint: "run | run <n> [<n>...] [--ref <path>] | issues | new <name> java [proxy] [--db postgres|mongo] [--ref <path>] | new <name> python [--ref <path>] | new <name> dev | context | retro | lessons | stats | waiting | <question, feedback or feature>"
 ---
 
 # Software factory
@@ -17,7 +17,7 @@ Scripts: `<repo>/factory/bin/` (`job`, `verify`). State: `<repo>/factory/jobs/<i
 
 ## First: attach
 
-Before every command except `new`, run `~/.local/bin/software-factory attach`: it installs or
+Before every command except `new` and `waiting`, run `~/.local/bin/software-factory attach`: it installs or
 upgrades `factory/` and prints `CLAUDE.md: ok|missing`. Command missing: tell the user to run
 `./software-factory setup` in the factory repo. Missing CLAUDE.md: see `CONTEXT` below.
 
@@ -94,6 +94,19 @@ With numbers (`run 12 14`) only those issues run, in the order their dependencie
 Running several sessions: give each its own issues (`run 12` here, `run 14` there); the
 concurrency limit and the claims hold across all of them.
 
+## /software-factory waiting
+
+Across every service, not only this folder: `~/.local/bin/software-factory waiting --json`
+(`items`: repo, service, kind, issue, job, need, recommend, commands, attach). Nothing: say so.
+Show them in Bosnian, numbered (service, #issue, what it needs, the recommendation), then ask
+them in **one** `AskUserQuestion` (4 per call; more: next call): options = the item's command
+keys (`yes`/`no`/`reverify`/`answer`/`accept`/…), the recommended one first. For each answer:
+`cd <repo>`, run `attach` there if the item has one, then the chosen command verbatim, with the
+user's words in place of a `<…>` placeholder (feedback, reason, answer, lesson ids). A `retro`
+item: do **retro** with that repo's paths; a `lesson-issue`: show `--dry-run` first, file it
+only on yes. Then tell them, per repo, to run `/software-factory run` there (or run `job next`
+for a job this session drives). `software-factory brief` = the same plus a daily overview page.
+
 ## /software-factory issues | context | retro | lessons | stats
 
 - **issues**: `gh issue list --label factory --state open` and `job summary`.
@@ -105,7 +118,9 @@ concurrency limit and the claims hold across all of them.
 - **lessons**: show `job lessons` in Bosnian (each proposed lesson, kind, jobs that saw it), ask
   which to accept (`L1 L3`, `all`, `none`): `job lessons accept <ids>`, `drop` the rest; never
   without the user. A lesson the factory's code now does: `job lessons done <ids> <ref>`. Seen in 3+ jobs: offer to move it into CLAUDE.md (diff, commit on the base
-  branch on their yes, then `job lessons drop <id>`).
+  branch on their yes, then `job lessons drop <id>`). An `ISSUE? L<k>` line (a factory lesson
+  seen in 3+ jobs): show `job lessons issue L<k> --dry-run` in short, ask; on yes `job lessons
+  issue L<k>` (files it in the software-factory repo, records the URL); never without the user.
   Relay its `rag` lines (indexed, or unsynced while rag-service is down: `job rag sync` later).
 - **stats**: `job stats` + two lines on it (first-pass rate, who sends jobs back, earlier vs later,
   and what the RAG lessons saved, when it shows).

@@ -70,6 +70,7 @@ piše, pa `update` uvijek prođe. Linux ili WSL (macOS nije testiran).
 /software-factory retro                 nauči iz završenih jobova (i nakon svakog run-a)
 /software-factory lessons               prihvati ili odbaci predložene lekcije
 /software-factory stats                 first-pass, runde, ko vraća jobove, trend
+/software-factory waiting               sve što čeka tebe, u svim servisima; odgovaraš odmah
 ```
 
 **Referentni projekat** (opcionalno): lokalni projekat u kojem je posao već urađen; svi agenti
@@ -145,6 +146,23 @@ prođu review, `verify` podigne svaki servis sa njegove grane, poveže ih međus
 servise koji ih pozivaju (sa njihovog `main`-a, da se vidi da li je nešto slomljeno), prođe
 flow feature-a i smoke svih GET endpointa. Greška ide nazad samo servisu koji je kriv. Merge
 ide redom: prvo pozvani servis, pa onaj koji ga poziva.
+
+## Kroz sve servise: waiting i brief
+
+`software-factory waiting` za svaki repo s `factory/` (projects dir, `config.json` `services`,
+`platform.md` development repoa, `~/.cache/software-factory/repos/`, svaki repo koji je `attach`
+vidio) izlista šta čeka tebe: `needs-human` (s razlogom eskalacije), `needs-info`, `DECIDE`
+pitanja, preskočene lokalne provjere, predložene lekcije, retro koji čeka. Svaka stavka ima
+preporuku i tačne komande; `/software-factory waiting` te pita i pokrene odgovor u pravom repou.
+`software-factory brief` doda zaglavljene jobove, PR-ove s crvenim CI-jem ili konfliktom, zaostale
+worktree-je i `sfv-*` kontejnere, trend po servisu, 3 najskuplja joba zadnjeg dana, i napiše
+`~/.cache/software-factory/brief/latest.html` (+ `.json`). Factory ništa ne zakazuje: pokreni ga
+dnevno iz crona (`0 8 * * 1-5 ~/.local/bin/software-factory brief`) ili kao zakazani task u Claude
+desktopu. Merge ostaje automatski; ovo samo čita.
+
+Factory lekcija viđena u 3+ joba (nije `done`) predloži se kao issue za software-factory (lekcija,
+jobovi s dokazima, prijedlog izmjene): `job lessons issue <id> --dry-run` je pokaže, a na tvoje "da"
+u `/software-factory lessons` se otvori i lekcija zapamti URL issue-a.
 
 ## Baza znanja (opciono)
 

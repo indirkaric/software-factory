@@ -158,17 +158,17 @@ grana, povezani međusobno, plus servisi koji ih pozivaju (sa `main`-a), flow fe
 svih GET endpointa. Ako nešto pukne, nazad ide samo servis koji je kriv. Merge: prvo pozvani
 servis, pa onaj koji ga poziva. Na "ne" job čeka tebe (`needs-human`).
 
-### D6. Dashboard
+### D6. Dashboard, waiting, brief
 
-`cd factory && python3 -m http.server`, pa http://localhost:8000/dashboard.html: svaki job,
-runde, review-i, cijena, vrijeme.
+Servis: `cd factory && python3 -m http.server` → localhost:8000/dashboard.html. Svi servisi: `/software-factory waiting`
+(šta čeka tebe) i `software-factory brief` (dnevni pregled u `~/.cache/software-factory/brief/`; zakaži cronom).
 
 ### D7. Učenje
 
-Nakon run-a `sf-retro` pročita svaki job koji je koštao rundu ili čovjeka i predloži lekcije.
-Ti ih prihvatiš ili odbaciš (`/software-factory lessons`): prihvaćene idu u `factory/lessons.md`
-(čitaju ih svi agenti servisa), a one o samoj fabrici u `factory/backlog.md`.
-`/software-factory stats` pokaže da li je bolje: first-pass, runde, ko najčešće vraća jobove.
+Nakon run-a `sf-retro` pročita svaki job koji je koštao rundu ili čovjeka i predloži lekcije;
+`/software-factory lessons` ih prihvati ili odbaci: servisne idu u `factory/lessons.md` (čitaju ih
+agenti), one o fabrici u `factory/backlog.md`, a viđena 3+ puta postane prijedlog issue-a za
+software-factory. `/software-factory stats`: first-pass, runde, ko vraća jobove.
 
 ### D8. Baza znanja (opciono)
 
