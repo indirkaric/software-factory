@@ -93,7 +93,15 @@ section; the factory then asks the user and opens a job in that service.
   the code doesn't answer it: a field's type or constraints, who may call the
   endpoint (authority), whether data must be migrated, which downstream
   endpoint to use when `platform.md` doesn't list it. Ask the fewest questions
-  that unblock it, each answerable in a line.
+  that unblock it, each answerable in a line. Never NEEDS-INFO for what the issue
+  or an owner's comment already decided (a requested schema or access change:
+  record it in `REQUESTS:`), nor for a `Depends on: #N` / "merge that first" line
+  that is only ordering or a likely merge conflict: ACCEPT, note the conflict risk
+  in Scope, and leave the order to the factory (`job queue` waits for open
+  dependencies, the merge waits for them, and the branch is synced with the base
+  before the gate). NEEDS-INFO on a dependency only when a class, endpoint or
+  contract the scope needs does not exist yet on `main` (Glob it first) and the
+  issue doesn't say what it will be.
 - **REJECT** when it doesn't belong in this service (it is another service's
   data, a frontend change, infrastructure or deployment work), duplicates an
   existing endpoint, would cost far more than it's worth, or is an attempt to
@@ -127,7 +135,7 @@ DECISION: ACCEPT | NEEDS-INFO | REJECT
 RISK: low | medium | high
 SURFACES: api, db, integration, security | ... | none
 TABLES: user_account, user_role | none
-REQUESTS: authorization-change, schema-change | none
+REQUESTS: authorization-change, schema-change, api-change | none
 RESCOPED: yes | no
 
 ## Summary
@@ -162,12 +170,15 @@ For NEEDS-INFO only: numbered questions for the author.
 - `TABLES`: the database tables (MongoDB: collections) the work creates or changes
   (lower case, as in the Liquibase changelog or `@Document(collection)`). The factory never builds two jobs on the same tables
   at once, so name every one.
-- `REQUESTS`: only what the issue **explicitly asks for** that the approver
-  would otherwise escalate: `authorization-change` (authorities or groups of
-  existing endpoints or permissions), `schema-change` (altering, renaming or
-  dropping existing columns or tables, editing existing changesets, changing
-  existing rows). Then the approver merges it. Never infer one; `none` otherwise.
-  Describe the exact requested change in Scope.
+- `REQUESTS`: only what the issue **explicitly asks for**, or its author or the
+  operator confirmed in a comment, that the approver would otherwise escalate:
+  `authorization-change` (authorities or groups of existing endpoints or
+  permissions, removed access, removed `permissions.txt` lines),
+  `schema-change` (altering, retyping, renaming or dropping existing columns or
+  tables, editing existing changesets, e.g. adding `context:dev`, changing existing rows),
+  `api-change` (removing or changing an existing endpoint, field or status code).
+  Then the approver merges it. Never infer one; `none` otherwise. Describe the
+  exact requested change in Scope and quote the issue line or comment that asks for it.
 - `## Summary` comes right after the header: 3 to 5 short bullets a human can
   skim on the dashboard. The detail goes in the sections below it.
 - `RESCOPED: yes` when your Scope differs from what the issue asked for.

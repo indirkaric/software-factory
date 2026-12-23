@@ -3555,6 +3555,19 @@ def results_step(out, job, head):
     return True
 
 
+# Escalation reasons the issue itself can ask for (intake.md `REQUESTS:`): then they are the work.
+REQUESTABLE = {"authorization-change", "schema-change", "api-change"}
+
+
+def requested_only(d):
+    """decision.md's `REASONS:` when every one is a change intake.md's `REQUESTS:` lists (the issue
+    or its owner asked for it), else None. No REASONS line, or any other reason: None (the
+    escalation stands)."""
+    reasons = names(header(d / "decision.md").get("REASONS"))
+    asked = set(names(header(d / "intake.md").get("REQUESTS"))) if (d / "intake.md").exists() else set()
+    return reasons if reasons and set(reasons) <= asked & REQUESTABLE else None
+
+
 def step_approve(out, job, owner, state):
     d = job_dir(job["id"])
     key = f"approve:{job['round']}"
@@ -3565,6 +3578,20 @@ def step_approve(out, job, owner, state):
     if job.get("approved") != head:
         if fresh(d / "decision.md", rec):
             line = first_line(d / "decision.md")
+            asked = requested_only(d) if line == "ESCALATE" else None
+            if asked and job.get("escalation_refused") != job["round"]:
+                k = len(list(d.glob("decision-refused-*.md"))) + 1
+                (d / "decision.md").rename(d / f"decision-refused-{k}.md")
+                job["escalation_refused"] = job["round"]
+                dispatch(job, key)
+                spawn(out, job, "sf-approver", f"{prompt_header(job)} PR: #{job['pr']}. Final round: "
+                      f"{job['round']}. Your ESCALATE (now decision-refused-{k}.md) was refused: its only "
+                      f"REASONS ({', '.join(asked)}) are changes intake.md's REQUESTS lists, which the issue "
+                      "or its owner asked for. If the diff does exactly the requested change and no more, "
+                      "APPROVE and list it under ## Why as confirmed by the issue. ESCALATE again only for an "
+                      "effect nobody asked for, named in REASONS by its own category.",
+                      model=agent_model(job, "approver"))
+                return
             clear(job, "approve")
             if line == "ESCALATE":
                 advance(job, "needs-human")
